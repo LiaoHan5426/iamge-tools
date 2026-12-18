@@ -1,0 +1,120 @@
+<main>
+  <div class="bar">
+    <h1>图片纠偏组件测试</h1>
+    <div id="status" role="status">正在加载处理组件</div>
+  </div>
+  <header>
+    <div class="row">
+      <label id="drop" for="image"
+        >拖入或选择图片 <input type="file" id="image" accept="image/*"
+      /></label>
+    </div>
+    <fieldset class="settings">
+      <label
+        >处理模式
+        <select id="mode">
+          <option value="auto">自动</option>
+          <option value="standard">标准 Worker</option>
+          <option value="low-memory">低内存 Worker</option>
+          <option value="compatibility">Canvas 兼容</option>
+        </select></label
+      >
+      <label
+        >处理上限
+        <select id="limit">
+          <option value="1080" selected>自动（1080p 上限）</option>
+          <option value="">高分辨率</option>
+          <option>1080</option>
+          <option>720</option>
+          <option>480</option>
+        </select></label
+      >
+      <label
+        >方向
+        <select id="orientation">
+          <option value="auto">自动识别</option>
+          <option value="keep">保持原方向</option>
+          <option value="-90">左转 90°</option>
+          <option value="90">右转 90°</option>
+          <option value="180">旋转 180°</option>
+        </select></label
+      >
+      <label><input id="deskew" type="checkbox" checked />内容倾斜纠正</label>
+      <label
+        >微调
+        <input
+          id="fine"
+          type="number"
+          min="-30"
+          max="30"
+          step=".5"
+          value="0"
+          style="width: 65px"
+        />°</label
+      >
+      <label><input id="crop" type="checkbox" checked />自动内容裁剪</label>
+      <label
+        >裁剪边距
+        <select id="padding">
+          <option value=".025">紧凑</option>
+          <option value=".05" selected>标准</option>
+          <option value=".09">宽松</option>
+        </select></label
+      >
+    </fieldset>
+    <div class="row actions">
+      <button id="sample" disabled>载入测试图</button>
+      <button id="detect" disabled>自动检测</button><button id="reset" disabled>重置四角</button>
+      <button id="apply" class="primary" disabled>应用纠偏</button>
+      <fieldset class="edits">
+        <button id="left" disabled>左转 90°</button><button id="right" disabled>右转 90°</button
+        ><button id="flip" disabled>旋转 180°</button> <button id="recrop" disabled>重新裁剪</button
+        ><button id="manualCrop" disabled>裁剪选区</button>
+        <button id="undoCrop" disabled>撤销编辑</button><button id="save" disabled>下载结果</button>
+      </fieldset>
+      <label class="debugToggle"
+        ><input id="debug" type="checkbox" aria-controls="debugPanel" />检测调试</label
+      >
+    </div>
+  </header>
+  <div class="workspace">
+    <div class="columns">
+      <section>
+        <div class="caption">
+          <h2>原图 / 四角调整</h2>
+          <p class="hint" id="sourceInfo">拖动四角后，点击「应用纠偏」。</p>
+        </div>
+        <div class="preview">
+          <canvas id="source" width="1" height="1" aria-label="原图与四角"></canvas>
+        </div>
+      </section>
+      <section>
+        <div class="caption">
+          <h2>处理结果</h2>
+          <p class="hint" id="resultInfo">在结果图上拖出选区，可手动裁剪。</p>
+        </div>
+        <div class="preview">
+          <div class="stage">
+            <canvas id="result" width="1" height="1" aria-label="处理结果"></canvas>
+            <div id="selection" hidden></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <aside id="debugPanel" hidden aria-label="检测调试" tabindex="0">
+      <div class="bar">
+        <h2>检测调试</h2>
+        <button id="closeDebug" aria-label="关闭检测调试">×</button>
+      </div>
+      <div id="diagnostics">
+        <p id="decision">等待检测</p>
+        <h3>横线 / 纵线 / 文字基线</h3>
+        <p id="lineCounts">—</p>
+        <h3>预览图候选方案</h3>
+        <div id="candidates"></div>
+        <h3>实际处理参数</h3>
+        <pre id="details"></pre>
+      </div>
+    </aside>
+  </div>
+</main>

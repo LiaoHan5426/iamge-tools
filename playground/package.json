@@ -1,0 +1,21 @@
+{
+  "name": "playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "image-correction": "workspace:*",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@internal/vite-config": "workspace:*",
+    "@vitejs/plugin-vue": "catalog:",
+    "vite-plus": "catalog:",
+    "vue-tsc": "catalog:"
+  }
+}

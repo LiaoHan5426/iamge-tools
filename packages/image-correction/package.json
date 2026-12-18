@@ -1,0 +1,36 @@
+{
+  "name": "image-correction",
+  "version": "1.0.0",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./dist/*": "./dist/*"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./dist/*": "./dist/*"
+    }
+  },
+  "scripts": {
+    "build": "vp build && tsc --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.config.json"
+  },
+  "devDependencies": {
+    "@internal/vite-config": "workspace:*",
+    "vite-plus": "catalog:"
+  },
+  "dependencies": {
+    "@techstark/opencv-js": "catalog:",
+    "onnxruntime-web": "catalog:"
+  }
+}
