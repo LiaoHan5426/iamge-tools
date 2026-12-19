@@ -2,12 +2,12 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "@internal/vite-config";
+import { defineConfig, viteEmptyBuiltinsPlugin } from "@internal/vite-config";
 import type { Plugin } from "vite-plus";
 
 const playgroundDir = dirname(fileURLToPath(import.meta.url));
-const libraryRootDir = resolve(playgroundDir, "../packages/image-correction");
-const librarySrcEntry = resolve(libraryRootDir, "src/index.ts");
+const libraryRootDir = resolve(playgroundDir, "../packages/image-tools");
+const librarySrcDir = resolve(libraryRootDir, "src");
 const libraryDistDir = resolve(libraryRootDir, "dist");
 const libraryModelsDir = resolve(libraryRootDir, "assets/models");
 
@@ -69,32 +69,40 @@ export default defineConfig((env) => {
       copyAssets: [
         {
           from: libraryDistDir,
-          to: "imageCorrection",
+          to: "imageTools",
           filter: (source) => !source.endsWith(".d.ts"),
           legacyPathRewrites: [
             {
-              from: "../imageCorrection/index.js",
-              to: "../imageCorrection/index-legacy.js",
+              from: "../imageTools/index.js",
+              to: "../imageTools/index-legacy.js",
             },
           ],
         },
       ],
       printInfoMap: {
-        "Image Correction": isServe ? "source HMR (packages/image-correction/src)" : "playground",
+        "Image Tools": isServe ? "source HMR (packages/image-tools/src)" : "playground",
       },
     },
     vite: isServe
       ? {
           plugins: [devLibraryRuntimeAssets()],
           resolve: {
+            conditions: ["onnxruntime-web-use-extern-wasm"],
             alias: {
-              "image-correction": librarySrcEntry,
+              "image-tools/core": resolve(librarySrcDir, "core/index.ts"),
+              "image-tools/correction": resolve(librarySrcDir, "correction/index.ts"),
+              "image-tools/enhance": resolve(librarySrcDir, "enhance/index.ts"),
+              "image-tools/clean": resolve(librarySrcDir, "clean/index.ts"),
+              "image-tools": resolve(librarySrcDir, "index.ts"),
             },
+          },
+          worker: {
+            plugins: () => [viteEmptyBuiltinsPlugin(["fs", "path", "crypto"])],
           },
           optimizeDeps: {
             include: ["@techstark/opencv-js"],
             exclude: [
-              "image-correction",
+              "image-tools",
               "onnxruntime-web",
               "onnxruntime-web/wasm",
               "onnxruntime-web/webgl",
@@ -104,10 +112,10 @@ export default defineConfig((env) => {
       : {
           build: {
             rolldownOptions: {
-              external: ["image-correction"],
+              external: ["image-tools"],
               output: {
                 paths: {
-                  "image-correction": "../imageCorrection/index.js",
+                  "image-tools": "../imageTools/index.js",
                 },
               },
             },

@@ -1,17 +1,61 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { largestInnerRectangle } from "../packages/image-correction/src/imageCorrectionCrop.js";
-import { detectBrowserLowMemoryMode } from "../packages/image-correction/src/imageCorrectionEnvironment.js";
-import { configureOrtWasmPaths } from "../packages/image-correction/src/imageCorrectionOrtAssets.js";
+import { applyCleanToSurface } from "../packages/image-tools/src/clean/index.js";
+import {
+  detectBrowserLowMemoryMode,
+  getWorkerCapability,
+} from "../packages/image-tools/src/core/capability.js";
 import {
   initializeOpenCvModule,
   type OpenCvModule,
-} from "../packages/image-correction/src/imageCorrectionRuntime.js";
+} from "../packages/image-tools/src/core/opencv.js";
+import { configureOrtWasmPaths } from "../packages/image-tools/src/core/ort.js";
+import type { CanvasSurface } from "../packages/image-tools/src/core/types.js";
 import {
   aggregateOrientation,
+  isValidQuad,
+  largestInnerRectangle,
+  projectiveMatrix,
   selectSkewResult,
   shouldCorrectSkew,
   weightedMedian,
-} from "../packages/image-correction/src/imageCorrectionMath.js";
+} from "../packages/image-tools/src/correction/geometry/math.js";
+import { DEFAULT_SEGMENTATION_MODEL } from "../packages/image-tools/src/correction/geometry/segment-onnx.js";
+import { applyEnhanceToSurface } from "../packages/image-tools/src/enhance/index.js";
+
+function createMockSurface(
+  width: number,
+  height: number,
+  fill: (x: number, y: number) => [number, number, number],
+) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const [r, g, b] = fill(x, y);
+      const i = (y * width + x) * 4;
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = 255;
+    }
+  }
+  const imageData = { width, height, data } as ImageData;
+  const ctx = {
+    getImageData: () => imageData,
+    putImageData: (next: ImageData) => {
+      data.set(next.data);
+    },
+    drawImage: () => {},
+  };
+  const surface = {
+    width,
+    height,
+    getContext: () => ctx,
+  } as unknown as CanvasSurface;
+  return { surface, data };
+}
 
 describe("几何与方向识别", () => {
   it("按线段长度加权，忽略少量短线的离群角度", () => {
@@ -47,6 +91,27 @@ describe("几何与方向识别", () => {
     expect(result).toMatchObject({ orientation: 90, consistency: 1, confidence: 1 });
   });
 
+  it("校验凸四边形与透视映射矩阵", () => {
+    const rect: [number, number][] = [
+      [0, 0],
+      [100, 0],
+      [100, 80],
+      [0, 80],
+    ];
+    expect(isValidQuad(rect)).toBe(true);
+    expect(
+      isValidQuad([
+        [0, 0],
+        [100, 80],
+        [100, 0],
+        [0, 80],
+      ]),
+    ).toBe(false);
+    const m = projectiveMatrix(rect);
+    expect(m[0]).toBeCloseTo(100);
+    expect(m[4]).toBeCloseTo(80);
+  });
+
   it("四分之一圈交换宽高，斜向裁剪左右对称", () => {
     expect(largestInnerRectangle(800, 600, -90)).toEqual({ width: 600, height: 800 });
     expect(largestInnerRectangle(800, 600, 180)).toEqual({ width: 800, height: 600 });
@@ -55,23 +120,71 @@ describe("几何与方向识别", () => {
   });
 });
 
-describe("运行资源", () => {
-  it.each(["", "index.js", "imageCorrection.worker.js?v=1"])(
-    "从子路径入口 %s 定位 WASM",
-    (entry) => {
-      const runtime = { env: { wasm: {} } };
-      const base = "https://example.org/app/static/imageCorrection/";
-      configureOrtWasmPaths(runtime, base + entry);
-      expect(runtime.env.wasm).toEqual({
-        numThreads: 1,
-        proxy: false,
-        wasmPaths: {
-          mjs: base + "wasm/ort-wasm-simd-threaded.js",
-          wasm: base + "wasm/ort-wasm-simd-threaded.wasm",
-        },
-      });
-    },
-  );
+describe("清晰度增强与污渍清理（纯 TS 兼容路径）", () => {
+  it("清晰度增强拉大边缘对比度而不破坏平坦背景", () => {
+    const { surface, data } = createMockSurface(32, 32, (x) =>
+      x < 16 ? [80, 80, 80] : [200, 200, 200],
+    );
+    const leftEdgeBefore = data[(16 * 32 + 15) * 4];
+    const rightEdgeBefore = data[(16 * 32 + 16) * 4];
+    const out = applyEnhanceToSurface(surface, {
+      sharpen: 1.0,
+      radius: 1,
+      threshold: 2,
+      contrast: 0.4,
+    });
+    expect(out.sharpenApplied).toBe(true);
+    expect(out.contrastApplied).toBe(true);
+    const leftEdgeAfter = data[(16 * 32 + 15) * 4];
+    const rightEdgeAfter = data[(16 * 32 + 16) * 4];
+    expect(rightEdgeAfter - leftEdgeAfter).toBeGreaterThan(rightEdgeBefore - leftEdgeBefore);
+  });
+
+  it("污渍清理去除孤立黑点并保留红色印章像素", () => {
+    const { surface, data } = createMockSurface(48, 48, (x, y) => {
+      // Isolated 3x3 dark dust speck at (12, 12)
+      if (x >= 11 && x <= 13 && y >= 11 && y <= 13) return [40, 40, 40];
+      // Red stamp mark at (34, 34)
+      if (x >= 33 && x <= 35 && y >= 33 && y <= 35) return [210, 45, 45];
+      return [240, 240, 240];
+    });
+    const out = applyCleanToSurface(surface, {
+      normalizeBackground: false,
+      removeStains: true,
+      stainSensitivity: 0.7,
+      maxStainSize: 12,
+      denoise: 0,
+    });
+    expect(out.stainsCleaned).toBeGreaterThanOrEqual(1);
+    // Dust pixel at (12, 12) should be restored close to paper brightness
+    expect(data[(12 * 48 + 12) * 4]).toBeGreaterThan(200);
+    // Red stamp pixel at (34, 34) must remain red
+    const redIdx = (34 * 48 + 34) * 4;
+    expect(data[redIdx] - data[redIdx + 1]).toBeGreaterThan(100);
+  });
+});
+
+describe("运行资源与能力探测", () => {
+  it.each(["", "index.js", "standard.worker.js?v=1"])("从子路径入口 %s 定位 WASM", (entry) => {
+    const runtime = { env: { wasm: {} } };
+    const base = "https://example.org/app/static/imageTools/";
+    configureOrtWasmPaths(runtime, base + entry);
+    expect(runtime.env.wasm).toEqual({
+      numThreads: 1,
+      proxy: false,
+      wasmPaths: {
+        mjs: `${base}wasm/ort-wasm-simd-threaded.js`,
+        wasm: `${base}wasm/ort-wasm-simd-threaded.wasm`,
+      },
+    });
+  });
+
+  it("在缺少 Worker/OffscreenCanvas 时准确报告缺失能力", () => {
+    const cap = getWorkerCapability({});
+    expect(cap.supported).toBe(false);
+    expect(cap.simdSupported).toBe(false);
+    expect(cap.reason).toContain("Worker");
+  });
 
   it("OpenCV 已初始化时跳过会返回自身的 then", async () => {
     const runtime = {
@@ -140,5 +253,16 @@ describe("低内存环境", () => {
         },
       }),
     ).toBe(expected);
+  });
+});
+
+describe("文档分割 ONNX 资产", () => {
+  it("内置 DocAligner LCNet100 权重文件存在且 SHA-256 校验通过", () => {
+    expect(DEFAULT_SEGMENTATION_MODEL).toBe("models/docaligner-lcnet100.onnx");
+    const filePath = resolve("packages/image-tools/assets", DEFAULT_SEGMENTATION_MODEL);
+    const bytes = readFileSync(filePath);
+    expect(bytes.byteLength).toBe(4767987);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    expect(sha256).toBe("f4117b786e3a18470f3865c93f3c2bd69d9b998edd60f385574a5c665e79594e");
   });
 });

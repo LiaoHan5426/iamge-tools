@@ -14,11 +14,11 @@ parser.add_argument("firefox")
 parser.add_argument(
     "--assets",
     type=Path,
-    help="Directory containing the built library (default: packages/image-correction/dist)",
+    help="Directory containing the built library (default: packages/image-tools/dist)",
 )
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
-assets = (args.assets or root / "packages" / "image-correction" / "dist").resolve()
+assets = (args.assets or root / "packages" / "image-tools" / "dist").resolve()
 if not (assets / "entry.html").is_file() or not (assets / "index.js").is_file():
     parser.error(f"No built library at {assets}. Run pnpm build or pass --assets.")
 done = Event()

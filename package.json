@@ -1,5 +1,5 @@
 {
-  "name": "image-correction-workspace",
+  "name": "image-tools-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.29.0",
@@ -8,8 +8,8 @@
   },
   "scripts": {
     "dev": "vp run playground#dev",
-    "build:lib": "vp run image-correction#build",
-    "build": "vp run -r stub && vp run playground#build",
+    "build:lib": "vp run image-tools#build",
+    "build": "vp run image-tools#build && vp run playground#build",
     "preview": "vp run playground#preview",
     "format": "vp fmt",
     "check:code": "vp check",

@@ -19,14 +19,8 @@ export function defineApplicationConfig(userConfigPromise?: DefineApplicationOpt
     const envConfig = loadAndConvertEnv(mode, root);
 
     const plugins = await loadApplicationPlugins({
-      archiver: envConfig.archiver,
-      compress: envConfig.compress,
-      compressTypes: envConfig.compressTypes,
-      env: envConfig.raw,
-      injectMetadata: true,
       isBuild,
       legacy: true,
-      mode,
       print: !isBuild,
       vue: true,
       ...application,

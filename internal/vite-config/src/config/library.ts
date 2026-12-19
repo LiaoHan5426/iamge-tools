@@ -19,14 +19,8 @@ export function defineLibraryConfig(userConfigPromise?: DefineLibraryOptions) {
     const envConfig = loadAndConvertEnv(mode, root);
 
     const plugins = await loadLibraryPlugins({
-      archiver: envConfig.archiver,
-      compress: envConfig.compress,
-      compressTypes: envConfig.compressTypes,
-      env: envConfig.raw,
-      injectMetadata: true,
       isBuild,
       legacy: true,
-      mode,
       ...library,
     });
 

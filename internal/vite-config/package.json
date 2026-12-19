@@ -14,7 +14,6 @@
   "dependencies": {
     "@vitejs/plugin-legacy": "catalog:",
     "@vitejs/plugin-vue": "catalog:",
-    "fflate": "catalog:",
     "terser": "catalog:",
     "vite-plus": "catalog:"
   },

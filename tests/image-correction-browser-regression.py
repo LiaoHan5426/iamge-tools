@@ -71,11 +71,11 @@ def contracts(browser, origin):
     page.add_init_script(
         "window.calls=[];window.registerImageCorrectionClient=c=>window.calls.push(c)"
     )
-    page.goto(prefix + "imageCorrection/entry.html")
+    page.goto(prefix + "imageTools/entry.html")
     page.wait_for_function("window.imageCorrectionClient")
     assert page.evaluate("""async()=>{
       const api=window.imageCorrectionClient;
-      const esm=await import('/app/demo/imageCorrection/index.js');
+      const esm=await import('/app/demo/imageTools/index.js');
       return calls.length===1 && calls[0]===api &&
         esm.correctImageFile===api.correctImageFile;
     }""")

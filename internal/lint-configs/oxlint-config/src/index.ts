@@ -62,7 +62,7 @@ export const lintConfig: NonNullable<UserConfig["lint"]> = {
   },
   overrides: [
     {
-      files: ["vite.config.ts", "**/vite.config.ts", "internal/**"],
+      files: ["vite.config.ts", "**/vite.config.ts", "**/vite.*.config.ts", "internal/**"],
       rules: {
         "no-restricted-imports": "off",
       },
@@ -73,16 +73,6 @@ export const lintConfig: NonNullable<UserConfig["lint"]> = {
       rules: {
         "unicorn/require-post-message-target-origin": "off",
         "unicorn/prefer-add-event-listener": "off",
-      },
-    },
-    {
-      // 保留迁移前的 v11 核心几何算法实现，避免改动大量 var 作用域引入数值回归
-      files: ["packages/image-correction/src/imageCorrectionV11Core.ts"],
-      rules: {
-        "eslint/block-scoped-var": "off",
-        "eslint/no-shadow": "off",
-        "unicorn/consistent-function-scoping": "off",
-        "unicorn/no-array-sort": "off",
       },
     },
   ],

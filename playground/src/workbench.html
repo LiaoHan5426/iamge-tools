@@ -1,22 +1,25 @@
 <main>
   <div class="bar">
-    <h1>图片纠偏组件测试</h1>
+    <h1>Image Tools 功能测试台</h1>
     <div id="status" role="status">正在加载处理组件</div>
   </div>
+
   <header>
     <div class="row">
       <label id="drop" for="image"
         >拖入或选择图片 <input type="file" id="image" accept="image/*"
       /></label>
     </div>
+
     <fieldset class="settings">
+      <span class="group-title">基础与纠偏</span>
       <label
         >处理模式
         <select id="mode">
           <option value="auto">自动</option>
-          <option value="standard">标准 Worker</option>
+          <option value="standard">标准 Worker (OpenCV 5.0)</option>
           <option value="low-memory">低内存 Worker</option>
-          <option value="compatibility">Canvas 兼容</option>
+          <option value="compatibility">Canvas 兼容 (IE11)</option>
         </select></label
       >
       <label
@@ -39,7 +42,15 @@
           <option value="180">旋转 180°</option>
         </select></label
       >
+      <label
+        >推理策略
+        <select id="orientationStrategy">
+          <option value="fast" selected>快速（自适应早停）</option>
+          <option value="accurate">严格四视角</option>
+        </select></label
+      >
       <label><input id="deskew" type="checkbox" checked />内容倾斜纠正</label>
+      <label><input id="enableSegmentation" type="checkbox" />ONNX 文档分割 (DocAligner)</label>
       <label
         >微调
         <input
@@ -62,10 +73,72 @@
         </select></label
       >
     </fieldset>
+
+    <fieldset class="settings feature-bar">
+      <div class="feature-group">
+        <label class="group-toggle"
+          ><input id="enableEnhance" type="checkbox" /><strong>清晰度增强</strong></label
+        >
+        <label
+          >锐化 <input id="sharpen" type="range" min="0" max="2" step="0.1" value="0.7" /><span
+            id="sharpenVal"
+            >0.7</span
+          ></label
+        >
+        <label
+          >半径
+          <input id="sharpenRadius" type="range" min="0.5" max="4" step="0.5" value="1.5" /><span
+            id="sharpenRadiusVal"
+            >1.5</span
+          ></label
+        >
+        <label
+          >对比度 <input id="contrast" type="range" min="0" max="1.2" step="0.1" value="0.3" /><span
+            id="contrastVal"
+            >0.3</span
+          ></label
+        >
+        <label><input id="clahe" type="checkbox" checked />CLAHE</label>
+        <button id="runEnhanceOnly" disabled>仅增强当前结果</button>
+      </div>
+
+      <div class="feature-group">
+        <label class="group-toggle"
+          ><input id="enableClean" type="checkbox" /><strong>污渍与底色清理</strong></label
+        >
+        <label><input id="normalizeBg" type="checkbox" checked />底色去阴影</label>
+        <label
+          >漂白强度
+          <input id="bgStrength" type="range" min="0" max="1" step="0.1" value="0.7" /><span
+            id="bgStrengthVal"
+            >0.7</span
+          ></label
+        >
+        <label><input id="removeStains" type="checkbox" checked />清理污渍黑点</label>
+        <label
+          >灵敏度
+          <input id="stainSensitivity" type="range" min="0" max="1" step="0.1" value="0.6" /><span
+            id="stainSensitivityVal"
+            >0.6</span
+          ></label
+        >
+        <label
+          >降噪 <input id="denoise" type="range" min="0" max="1" step="0.1" value="0.2" /><span
+            id="denoiseVal"
+            >0.2</span
+          ></label
+        >
+        <button id="runCleanOnly" disabled>仅去污当前结果</button>
+      </div>
+    </fieldset>
+
     <div class="row actions">
       <button id="sample" disabled>载入测试图</button>
-      <button id="detect" disabled>自动检测</button><button id="reset" disabled>重置四角</button>
-      <button id="apply" class="primary" disabled>应用纠偏</button>
+      <button id="sampleDirty" disabled>载入污渍阴影样图</button>
+      <button id="warmup">预热 Worker</button>
+      <button id="detect" disabled>自动检测</button>
+      <button id="reset" disabled>重置四角</button>
+      <button id="apply" class="primary" disabled>应用处理管线</button>
       <fieldset class="edits">
         <button id="left" disabled>左转 90°</button><button id="right" disabled>右转 90°</button
         ><button id="flip" disabled>旋转 180°</button> <button id="recrop" disabled>重新裁剪</button
@@ -76,13 +149,16 @@
         ><input id="debug" type="checkbox" aria-controls="debugPanel" />检测调试</label
       >
     </div>
+
+    <div id="timingBar" class="timing-bar">耗时统计：等待处理图片…</div>
   </header>
+
   <div class="workspace">
     <div class="columns">
       <section>
         <div class="caption">
           <h2>原图 / 四角调整</h2>
-          <p class="hint" id="sourceInfo">拖动四角后，点击「应用纠偏」。</p>
+          <p class="hint" id="sourceInfo">拖动四角后，点击「应用处理管线」。</p>
         </div>
         <div class="preview">
           <canvas id="source" width="1" height="1" aria-label="原图与四角"></canvas>

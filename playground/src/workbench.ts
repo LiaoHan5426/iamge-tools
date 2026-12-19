@@ -1,48 +1,42 @@
+import type * as ImageToolsModule from "image-tools";
 import type {
-  ImageCorrectionClient as Client,
-  ImageCorrectionMetadata as Metadata,
-  ImageCorrectionMode as Mode,
-} from "image-correction";
+  CleanOptions,
+  CropResult,
+  DocumentScanDiagnostic,
+  EnhanceOptions,
+  ImageCorrectionMetadata,
+  ImageCorrectionMode,
+  OrientationStrategy,
+  Point2D,
+  RectBox,
+  StageTimings,
+} from "image-tools";
 
-type Point = [number, number];
-type Rect = [number, number, number, number];
+type ImageToolsApi = typeof ImageToolsModule;
 type ImageInput = Blob & { name?: string };
-type Candidate = { name: string; p: Point[]; rejected?: string; score: number };
-type Diagnostic = {
-  w: number;
-  h: number;
-  counts: string;
-  reason: string;
-  best: Candidate;
-  ranked: Candidate[];
-  lines: { a: Point; b: Point; paper?: boolean }[];
-};
-type Crop = { box: Rect; width: number; height: number; kind: string };
-type Core = {
-  detect(
-    canvas: HTMLCanvasElement,
-    deskew: boolean,
-    callback: (error: unknown, points: Point[], report: Diagnostic) => void,
-  ): void;
-  encode(canvas: HTMLCanvasElement, type: string): Promise<Blob>;
-  cropBounds(canvas: HTMLCanvasElement, padding: number): Crop | false;
-  paintFramePadding(
-    canvas: HTMLCanvasElement,
-    crop: Crop,
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-  ): void;
-  cleanThinEdges(canvas: HTMLCanvasElement, before?: () => void): boolean;
-};
-type RuntimeWindow = Window & {
-  imageCorrectionV11Core?: Core;
-  webkitURL?: typeof URL;
-};
-type Gesture = { target: HTMLCanvasElement; corner: boolean; index: number; start: Point };
-type InputId = "image" | "deskew" | "fine" | "crop" | "debug";
-type SelectId = "mode" | "orientation" | "limit" | "padding";
+type Gesture = { target: HTMLCanvasElement; corner: boolean; index: number; start: Point2D };
+
+type InputId =
+  | "image"
+  | "deskew"
+  | "enableSegmentation"
+  | "fine"
+  | "crop"
+  | "debug"
+  | "enableEnhance"
+  | "sharpen"
+  | "sharpenRadius"
+  | "contrast"
+  | "clahe"
+  | "enableClean"
+  | "normalizeBg"
+  | "bgStrength"
+  | "removeStains"
+  | "stainSensitivity"
+  | "denoise";
+
+type SelectId = "mode" | "orientation" | "orientationStrategy" | "limit" | "padding";
+
 type ButtonId =
   | "apply"
   | "detect"
@@ -55,9 +49,15 @@ type ButtonId =
   | "manualCrop"
   | "undoCrop"
   | "sample"
+  | "sampleDirty"
+  | "warmup"
+  | "runEnhanceOnly"
+  | "runCleanOnly"
   | "closeDebug";
+
 type PanelId =
   | "status"
+  | "timingBar"
   | "debugPanel"
   | "details"
   | "decision"
@@ -66,7 +66,13 @@ type PanelId =
   | "selection"
   | "resultInfo"
   | "sourceInfo"
-  | "drop";
+  | "drop"
+  | "sharpenVal"
+  | "sharpenRadiusVal"
+  | "contrastVal"
+  | "bgStrengthVal"
+  | "stainSensitivityVal"
+  | "denoiseVal";
 
 function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = canvas.getContext("2d");
@@ -78,8 +84,31 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function mountWorkbench(root: HTMLElement, client: Client): () => void {
-  const runtime = window as RuntimeWindow;
+function formatTimings(
+  mode: string | undefined,
+  backend: string | undefined,
+  timings?: StageTimings,
+): string {
+  if (!timings) return "耗时统计：等待处理图片…";
+  const parts: string[] = [];
+  if (mode) parts.push(`模式=${mode}`);
+  if (backend) parts.push(`渲染=${backend}`);
+  if (timings.initMs !== undefined) parts.push(`初始化=${timings.initMs}ms`);
+  if (timings.decodeMs !== undefined) parts.push(`解码=${timings.decodeMs}ms`);
+  if (timings.skewMs !== undefined) parts.push(`倾斜=${timings.skewMs}ms`);
+  if (timings.orientationMs !== undefined) parts.push(`方向=${timings.orientationMs}ms`);
+  if (timings.segmentationMs !== undefined) parts.push(`分割=${timings.segmentationMs}ms`);
+  if (timings.scanMs !== undefined) parts.push(`扫描=${timings.scanMs}ms`);
+  if (timings.renderMs !== undefined) parts.push(`透视=${timings.renderMs}ms`);
+  if (timings.cropMs !== undefined) parts.push(`裁剪=${timings.cropMs}ms`);
+  if (timings.cleanMs !== undefined) parts.push(`去污=${timings.cleanMs}ms`);
+  if (timings.enhanceMs !== undefined) parts.push(`增强=${timings.enhanceMs}ms`);
+  if (timings.encodeMs !== undefined) parts.push(`编码=${timings.encodeMs}ms`);
+  parts.push(`总耗时=${timings.totalMs}ms`);
+  return `耗时统计：${parts.join(" | ")}`;
+}
+
+export function mountWorkbench(root: HTMLElement, tools: ImageToolsApi): () => void {
   function byId(id: InputId): HTMLInputElement;
   function byId(id: SelectId): HTMLSelectElement;
   function byId(id: ButtonId): HTMLButtonElement;
@@ -90,53 +119,106 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     if (!node) throw new Error(`界面缺少 #${id}`);
     return node;
   }
-  const source = byId("source"),
-    result = byId("result"),
-    urlApi = window.URL || runtime.webkitURL!;
-  if (!runtime.imageCorrectionV11Core) throw new Error("无法加载图片纠偏组件");
-  const core = runtime.imageCorrectionV11Core;
-  let file: ImageInput | undefined, image: HTMLImageElement | undefined;
-  let corners: Point[] = [];
-  let diagnostic: Diagnostic | null = null,
-    metadata: Metadata | null = null;
-  let manual = false,
-    busy = false,
-    hasResult = false;
-  let selection: Rect | null = null,
-    gesture: Gesture | null = null,
-    backup: HTMLCanvasElement | null = null;
+
+  const source = byId("source");
+  const result = byId("result");
+  const urlApi = window.URL || (window as Window & { webkitURL?: typeof URL }).webkitURL!;
+
+  let file: ImageInput | undefined;
+  let image: HTMLImageElement | undefined;
+  let corners: Point2D[] = [];
+  let diagnostic: DocumentScanDiagnostic | null = null;
+  let metadata: ImageCorrectionMetadata | null = null;
+  let manual = false;
+  let busy = false;
+  let hasResult = false;
+  let selection: RectBox | null = null;
+  let gesture: Gesture | null = null;
+  let backup: HTMLCanvasElement | null = null;
   let disposed = false;
-  function status(message: string) {
+
+  const status = (message: string) => {
     byId("status").textContent = message;
-  }
-  function surface(w: number, h: number) {
-    var canvas = document.createElement("canvas");
+  };
+
+  const surface = (w: number, h: number): HTMLCanvasElement => {
+    const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
     return canvas;
+  };
+
+  // Bind live slider readouts
+  const sliderBindings: [InputId, PanelId][] = [
+    ["sharpen", "sharpenVal"],
+    ["sharpenRadius", "sharpenRadiusVal"],
+    ["contrast", "contrastVal"],
+    ["bgStrength", "bgStrengthVal"],
+    ["stainSensitivity", "stainSensitivityVal"],
+    ["denoise", "denoiseVal"],
+  ];
+  for (const [inputId, labelId] of sliderBindings) {
+    const inputEl = byId(inputId);
+    const labelEl = byId(labelId);
+    inputEl.oninput = () => {
+      labelEl.textContent = inputEl.value;
+    };
   }
+
+  function readEnhanceOptions(): EnhanceOptions {
+    return {
+      sharpen: Number(byId("sharpen").value),
+      radius: Number(byId("sharpenRadius").value),
+      contrast: Number(byId("contrast").value),
+      clahe: byId("clahe").checked,
+    };
+  }
+
+  function readCleanOptions(): CleanOptions {
+    return {
+      normalizeBackground: byId("normalizeBg").checked,
+      backgroundStrength: Number(byId("bgStrength").value),
+      removeStains: byId("removeStains").checked,
+      stainSensitivity: Number(byId("stainSensitivity").value),
+      denoise: Number(byId("denoise").value),
+    };
+  }
+
   function setButtons() {
     byId("image").disabled = busy;
     byId("sample").disabled = busy;
-    (["apply", "detect", "reset"] as const).forEach(function (id) {
+    byId("sampleDirty").disabled = busy;
+    byId("warmup").disabled = busy;
+    for (const id of ["apply", "detect", "reset"] as const) {
       byId(id).disabled = busy || !image;
-    });
-    (["left", "right", "flip", "recrop", "save"] as const).forEach(function (id) {
+    }
+    for (const id of [
+      "left",
+      "right",
+      "flip",
+      "recrop",
+      "save",
+      "runEnhanceOnly",
+      "runCleanOnly",
+    ] as const) {
       byId(id).disabled = busy || !hasResult;
-    });
+    }
     byId("manualCrop").disabled = busy || !selection || !hasResult;
     byId("undoCrop").disabled = busy || !backup;
   }
+
   function start(message: string) {
     busy = true;
     status(message);
     setButtons();
   }
+
   function end(error?: unknown) {
     if (error) status(errorText(error));
     busy = false;
     setButtons();
   }
+
   let previewPending: HTMLImageElement | null = null;
   function previewDetection() {
     if (
@@ -146,86 +228,102 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
       previewPending === image ||
       source.width < 24 ||
       source.height < 24
-    )
+    ) {
       return;
-    var current = image,
-      preview = surface(source.width, source.height);
+    }
+    const current = image;
+    const preview = surface(source.width, source.height);
     previewPending = current;
     context(preview).drawImage(current, 0, 0, preview.width, preview.height);
-    core.detect(preview, byId("deskew").checked, function (error, points, report) {
-      preview.width = preview.height = 1;
-      if (previewPending !== current) return;
-      previewPending = null;
-      if (current !== image || manual || diagnostic) return;
-      if (error) {
+    tools.scanDocument(preview, byId("deskew").checked).then(
+      (scanned) => {
+        preview.width = 1;
+        preview.height = 1;
+        if (previewPending !== current) return;
+        previewPending = null;
+        if (current !== image || manual || diagnostic) return;
+        diagnostic = scanned.diagnostic;
+        paint();
+      },
+      () => {
+        preview.width = 1;
+        preview.height = 1;
+        if (previewPending !== current) return;
+        previewPending = null;
         byId("decision").textContent = "预览检测失败";
-        return;
-      }
-      diagnostic = report;
-      paint();
-    });
+      },
+    );
   }
+
   function describe() {
-    var panel = byId("debugPanel");
+    const panel = byId("debugPanel");
     panel.hidden = !byId("debug").checked;
-    // Keep metadata available for the regression runner even when the panel is closed.
+    // Keep metadata available for regression runners even when debug panel is hidden.
     byId("details").textContent = metadata ? JSON.stringify(metadata, null, 2) : "等待处理";
+    byId("timingBar").textContent = formatTimings(
+      metadata?.processingMode,
+      metadata?.renderBackend,
+      metadata?.timings,
+    );
     if (panel.hidden) return;
     previewDetection();
     byId("decision").textContent = manual
       ? "手动调整四角"
       : diagnostic
-        ? diagnostic.best.name + " · " + diagnostic.reason
+        ? `${diagnostic.best.name} · ${diagnostic.reason}`
         : previewPending
           ? "正在分析预览图…"
           : "等待检测";
     byId("lineCounts").textContent = diagnostic ? diagnostic.counts : "—";
-    var list = byId("candidates");
+    const list = byId("candidates");
     list.textContent = diagnostic ? "" : "—";
-    if (diagnostic)
-      diagnostic.ranked.slice(0, 25).forEach(function (candidate) {
-        var row = document.createElement("p");
-        row.textContent =
-          candidate.name + " · " + (candidate.rejected || "评分 " + candidate.score.toFixed(3));
+    if (diagnostic) {
+      for (const candidate of diagnostic.ranked.slice(0, 25)) {
+        const row = document.createElement("p");
+        row.textContent = `${candidate.name} · ${candidate.rejected || `评分 ${(candidate.score ?? 0).toFixed(3)}`}`;
         list.appendChild(row);
-      });
+      }
+    }
   }
+
   function paint() {
     if (!image) return;
-    var ctx = context(source);
+    const ctx = context(source);
     ctx.drawImage(image, 0, 0, source.width, source.height);
-    function outline(points: Point[], color: string, closed: boolean) {
+
+    const outline = (points: Point2D[], color: string, closed: boolean) => {
       if (!points.length) return;
       ctx.beginPath();
       ctx.strokeStyle = color;
-      points.forEach(function (p, i) {
-        ctx[i ? "lineTo" : "moveTo"](p[0] * source.width, p[1] * source.height);
+      points.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(p[0] * source.width, p[1] * source.height);
+        else ctx.lineTo(p[0] * source.width, p[1] * source.height);
       });
       if (closed) ctx.closePath();
       ctx.stroke();
-    }
+    };
+
     if (byId("debug").checked && diagnostic) {
       const { w, h } = diagnostic;
-      var normalize = function (p: Point): Point {
-        return [p[0] / (w - 1), p[1] / (h - 1)];
-      };
-      diagnostic.lines.forEach(function (line) {
+      const normalize = (p: Point2D): Point2D => [p[0] / (w - 1), p[1] / (h - 1)];
+      for (const line of diagnostic.lines) {
         outline([normalize(line.a), normalize(line.b)], line.paper ? "#eaa520" : "#29aaff", false);
-      });
-      diagnostic.ranked.slice(1, 18).forEach(function (candidate) {
+      }
+      for (const candidate of diagnostic.ranked.slice(1, 18)) {
         outline(candidate.p.map(normalize), candidate.rejected ? "#fb7272" : "#c182ff", true);
-      });
+      }
     }
     ctx.lineWidth = 2;
     outline(corners, "#13ce79", true);
     ctx.fillStyle = "#13ce79";
-    corners.forEach(function (p) {
+    for (const p of corners) {
       ctx.beginPath();
       ctx.arc(p[0] * source.width, p[1] * source.height, 6, 0, Math.PI * 2);
       ctx.fill();
-    });
+    }
     describe();
   }
+
   function resetCorners() {
     corners = [
       [0, 0],
@@ -237,63 +335,71 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     manual = false;
     paint();
   }
+
   function clearSelection() {
     selection = null;
     byId("selection").hidden = true;
   }
+
   function clearBackup() {
     if (backup) {
-      backup.width = backup.height = 1;
+      backup.width = 1;
+      backup.height = 1;
       backup = null;
     }
   }
-  function describeResult() {
-    byId("resultInfo").textContent =
-      result.width + " × " + result.height + " · 拖出选区可手动裁剪。";
+
+  function saveBackup() {
+    clearBackup();
+    backup = surface(result.width, result.height);
+    context(backup).drawImage(result, 0, 0);
   }
+
+  function describeResult() {
+    byId("resultInfo").textContent = `${result.width} × ${result.height} · 拖出选区可手动裁剪。`;
+  }
+
   function decode(blob: Blob): Promise<HTMLImageElement> {
-    return new Promise(function (resolve, reject) {
-      var picture = new Image(),
-        url = urlApi.createObjectURL(blob);
-      picture.onload = function () {
+    return new Promise((resolve, reject) => {
+      const picture = new Image();
+      const url = urlApi.createObjectURL(blob);
+      picture.onload = () => {
         urlApi.revokeObjectURL(url);
         resolve(picture);
       };
-      picture.onerror = function () {
+      picture.onerror = () => {
         urlApi.revokeObjectURL(url);
         reject(new Error("图片无法打开"));
       };
       picture.src = url;
     });
   }
+
   function open(input?: ImageInput) {
     if (!input || busy || disposed) return;
     start("正在读取图片…");
-    decode(input).then(function (picture) {
+    decode(input).then((picture) => {
       file = input;
       image = picture;
       metadata = null;
       hasResult = false;
       clearSelection();
       clearBackup();
-      result.width = result.height = 1;
+      result.width = 1;
+      result.height = 1;
       byId("resultInfo").textContent = "在结果图上拖出选区，可手动裁剪。";
-      var factor = Math.min(1, 1200 / Math.max(image.width, image.height));
+      const factor = Math.min(1, 1200 / Math.max(image.width, image.height));
       source.width = Math.max(1, Math.round(image.width * factor));
       source.height = Math.max(1, Math.round(image.height * factor));
       byId("sourceInfo").textContent =
-        (input.name || "内置测试图") +
-        " · " +
-        picture.width +
-        " × " +
-        picture.height +
-        " · 拖动四角可手动调整。";
+        `${input.name || "内置测试图"} · ${picture.width} × ${picture.height} · 拖动四角可手动调整。`;
       resetCorners();
       end();
       status("图片已载入");
       apply();
     }, end);
   }
+
   function detect() {
     if (!image || busy) return;
     if (source.width < 24 || source.height < 24) {
@@ -302,35 +408,49 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     }
     start("正在检测候选四边形…");
     previewPending = null;
-    var clean = surface(source.width, source.height);
+    const clean = surface(source.width, source.height);
     context(clean).drawImage(image, 0, 0, clean.width, clean.height);
-    core.detect(clean, byId("deskew").checked, function (error, points, report) {
-      clean.width = clean.height = 1;
-      if (error) {
+    tools.scanDocument(clean, byId("deskew").checked).then(
+      (scanned) => {
+        clean.width = 1;
+        clean.height = 1;
+        corners = scanned.points.map((point): Point2D => [
+          point[0] / (source.width - 1),
+          point[1] / (source.height - 1),
+        ]);
+        diagnostic = scanned.diagnostic;
+        manual = false;
+        paint();
+        status(`检测完成 · ${scanned.diagnostic.best.name} (${scanned.diagnostic.ms}ms)`);
+        end();
+      },
+      (error) => {
+        clean.width = 1;
+        clean.height = 1;
         end(error);
-        return;
-      }
-      corners = points.map(function (point) {
-        return [point[0] / (source.width - 1), point[1] / (source.height - 1)];
-      });
-      diagnostic = report;
-      manual = false;
-      paint();
-      status("检测完成 · " + report.best.name);
-      end();
-    });
+      },
+    );
   }
+
   function apply() {
     if (!file || busy || disposed) return;
     const input = file;
-    start("正在调用图片纠偏组件…");
-    var direction = byId("orientation").value;
-    client
+    start("正在执行图像处理管线…");
+    const direction = byId("orientation").value;
+    const enableEnhance = byId("enableEnhance").checked;
+    const enableClean = byId("enableClean").checked;
+    const enableSegmentation = byId("enableSegmentation").checked;
+
+    tools
       .correctImageFile(input, {
-        mode: byId("mode").value as Mode,
+        mode: byId("mode").value as ImageCorrectionMode,
         orientation: direction === "auto",
+        orientationStrategy: byId("orientationStrategy").value as OrientationStrategy,
         deskew: byId("deskew").checked,
         crop: byId("crop").checked,
+        segmentation: enableSegmentation ? true : false,
+        enhance: enableEnhance ? readEnhanceOptions() : false,
+        clean: enableClean ? readCleanOptions() : false,
         tools: {
           turn: Number(direction) || 0,
           fine: Number(byId("fine").value),
@@ -340,13 +460,11 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
           keepCropSource: true,
         },
       })
-      .then(function (response) {
-        return Promise.all([
+      .then((response) =>
+        Promise.all([
           decode(response.blob || input),
           response.cropSource ? decode(response.cropSource) : null,
-        ]).then(function (images) {
-          var output = images[0],
-            before = images[1];
+        ]).then(([output, before]) => {
           clearBackup();
           clearSelection();
           result.width = output.width;
@@ -360,7 +478,8 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
           }
           describeResult();
           describe();
-          var directionNote = "";
+
+          let directionNote = "";
           if (direction === "auto") {
             if (!metadata.orientationAvailable) directionNote = "；方向模型不可用，可手动旋转";
             else if (
@@ -372,21 +491,54 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
               directionNote = "；方向证据不足，保留原方向";
             }
           }
+          const total = metadata.timings?.totalMs;
+          const timeText = total !== undefined ? ` (${total}ms)` : "";
           status(
-            (response.corrected ? "处理完成" : "已使用原图") +
-              " · " +
-              metadata.processingMode +
-              directionNote,
+            `${response.corrected ? "处理完成" : "已使用原图"} · ${metadata.processingMode}${timeText}${directionNote}`,
           );
-        });
-      })
-      .then(function () {
+        }),
+      )
+      .then(() => {
         end();
       }, end);
   }
-  function replaceResult(x: number, y: number, w: number, h: number, angle: number, crop?: Crop) {
-    var next = surface(angle % 180 ? h : w, angle % 180 ? w : h),
-      ctx = context(next);
+
+  function runEnhanceOnly() {
+    if (!hasResult || busy) return;
+    start("正在执行清晰度增强…");
+    saveBackup();
+    const out = tools.applyEnhanceToSurface(result, readEnhanceOptions());
+    byId("timingBar").textContent = formatTimings("canvas", out.backend, {
+      enhanceMs: out.elapsedMs,
+      totalMs: out.elapsedMs,
+    });
+    status(`清晰度增强完成 (${out.elapsedMs}ms)`);
+    end();
+  }
+
+  function runCleanOnly() {
+    if (!hasResult || busy) return;
+    start("正在执行污渍与底色清理…");
+    saveBackup();
+    const out = tools.applyCleanToSurface(result, readCleanOptions());
+    byId("timingBar").textContent = formatTimings("canvas", out.backend, {
+      cleanMs: out.elapsedMs,
+      totalMs: out.elapsedMs,
+    });
+    status(`清理完成：清除 ${out.stainsCleaned} 处孤立污渍 (${out.elapsedMs}ms)`);
+    end();
+  }
+
+  function replaceResult(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    angle: number,
+    crop?: CropResult,
+  ) {
+    const next = surface(angle % 180 ? h : w, angle % 180 ? w : h);
+    const ctx = context(next);
     if (angle) {
       ctx.translate(next.width / 2, next.height / 2);
       ctx.rotate((angle * Math.PI) / 180);
@@ -394,26 +546,26 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     }
     ctx.drawImage(result, x, y, w, h, 0, 0, w, h);
     if (crop) {
-      core.paintFramePadding(next, crop, x, y, result.width, result.height);
-      core.cleanThinEdges(next);
+      tools.paintFramePadding(next, crop, x, y, result.width, result.height);
+      tools.cleanThinEdges(next);
     }
-    clearBackup();
-    backup = surface(result.width, result.height);
-    context(backup).drawImage(result, 0, 0);
+    saveBackup();
     result.width = next.width;
     result.height = next.height;
     context(result).drawImage(next, 0, 0);
-    next.width = next.height = 1;
+    next.width = 1;
+    next.height = 1;
     clearSelection();
     describeResult();
     setButtons();
   }
+
   function cropSelection() {
     if (!selection || busy) return;
-    var left = Math.floor(selection[0] * result.width),
-      top = Math.floor(selection[1] * result.height);
-    var right = Math.ceil(selection[2] * result.width),
-      bottom = Math.ceil(selection[3] * result.height);
+    const left = Math.floor(selection[0] * result.width);
+    const top = Math.floor(selection[1] * result.height);
+    const right = Math.ceil(selection[2] * result.width);
+    const bottom = Math.ceil(selection[3] * result.height);
     if (right - left < 4 || bottom - top < 4) {
       status("请拖出更大的裁剪选区");
       return;
@@ -421,122 +573,142 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     replaceResult(left, top, right - left, bottom - top, 0);
     status("已裁剪选区");
   }
+
   function autoCrop() {
     if (busy || !hasResult) return;
-    var crop = core.cropBounds(result, Number(byId("padding").value));
+    const crop = tools.cropBounds(result, Number(byId("padding").value));
     if (!crop) {
-      var cleaned = core.cleanThinEdges(result, function () {
-        clearBackup();
-        backup = surface(result.width, result.height);
-        context(backup).drawImage(result, 0, 0);
+      const cleaned = tools.cleanThinEdges(result, () => {
+        saveBackup();
       });
       if (cleaned) {
         clearSelection();
         describeResult();
         setButtons();
         status("已清理窄暗边，可撤销");
-      } else status("没有找到可靠的裁剪范围");
+      } else {
+        status("没有找到可靠的裁剪范围");
+      }
       return;
     }
-    var box = crop.box;
-    var left = Math.floor((box[0] * result.width) / crop.width),
-      top = Math.floor((box[1] * result.height) / crop.height);
-    var right = Math.ceil((box[2] * result.width) / crop.width),
-      bottom = Math.ceil((box[3] * result.height) / crop.height);
+    const box = crop.box;
+    const left = Math.floor((box[0] * result.width) / crop.width);
+    const top = Math.floor((box[1] * result.height) / crop.height);
+    const right = Math.ceil((box[2] * result.width) / crop.width);
+    const bottom = Math.ceil((box[3] * result.height) / crop.height);
     if (right - left < 4 || bottom - top < 4) {
       status("没有找到可靠的裁剪范围");
       return;
     }
     replaceResult(left, top, right - left, bottom - top, 0, crop);
-    status("已重新自动裁剪 · " + crop.kind);
+    status(`已重新自动裁剪 · ${crop.kind}`);
   }
-  function coordinates(event: MouseEvent, target: HTMLCanvasElement): Point {
-    var bounds = target.getBoundingClientRect();
+
+  function coordinates(event: MouseEvent, target: HTMLCanvasElement): Point2D {
+    const bounds = target.getBoundingClientRect();
     return [
       Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
       Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)),
     ];
   }
+
   function begin(event: MouseEvent, target: HTMLCanvasElement, corner: boolean) {
     if (busy || (!corner && !hasResult) || (corner && !image)) return;
-    var point = coordinates(event, target),
-      index = -1,
-      distance = 28;
-    if (corner)
-      corners.forEach(function (p, i) {
-        var dx = (p[0] - point[0]) * target.clientWidth,
-          dy = (p[1] - point[1]) * target.clientHeight;
-        var d = Math.sqrt(dx * dx + dy * dy);
-        if (d < distance) {
+    const point = coordinates(event, target);
+    let index = -1;
+    let minDist = 28;
+    if (corner) {
+      corners.forEach((p, i) => {
+        const dx = (p[0] - point[0]) * target.clientWidth;
+        const dy = (p[1] - point[1]) * target.clientHeight;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d < minDist) {
           index = i;
-          distance = d;
+          minDist = d;
         }
       });
+    }
     if (corner && index < 0) return;
-    gesture = { target: target, corner: corner, index: index, start: point };
+    gesture = { target, corner, index, start: point };
     event.preventDefault();
   }
+
   function move(event: MouseEvent) {
     if (!gesture) return;
-    var point = coordinates(event, gesture.target);
+    const point = coordinates(event, gesture.target);
     if (gesture.corner) {
       manual = true;
       corners[gesture.index] = point;
       paint();
       return;
     }
-    var p = gesture.start,
-      box = byId("selection");
+    const p = gesture.start;
+    const box = byId("selection");
     selection = [
       Math.min(p[0], point[0]),
       Math.min(p[1], point[1]),
       Math.max(p[0], point[0]),
       Math.max(p[1], point[1]),
     ];
-    box.style.left = selection[0] * 100 + "%";
-    box.style.top = selection[1] * 100 + "%";
-    box.style.width = (selection[2] - selection[0]) * 100 + "%";
-    box.style.height = (selection[3] - selection[1]) * 100 + "%";
+    box.style.left = `${selection[0] * 100}%`;
+    box.style.top = `${selection[1] * 100}%`;
+    box.style.width = `${(selection[2] - selection[0]) * 100}%`;
+    box.style.height = `${(selection[3] - selection[1]) * 100}%`;
     box.hidden = false;
     setButtons();
   }
-  var pointer = Boolean(window.PointerEvent);
-  source.addEventListener(pointer ? "pointerdown" : "mousedown", function (event) {
-    begin(event, source, true);
-  });
-  result.addEventListener(pointer ? "pointerdown" : "mousedown", function (event) {
-    begin(event, result, false);
-  });
-  document.addEventListener(pointer ? "pointermove" : "mousemove", move);
+
+  const pointer = Boolean(window.PointerEvent);
+  const onSourceDown = (event: MouseEvent) => begin(event, source, true);
+  const onResultDown = (event: MouseEvent) => begin(event, result, false);
   const release = () => {
     gesture = null;
   };
+  source.addEventListener(pointer ? "pointerdown" : "mousedown", onSourceDown);
+  result.addEventListener(pointer ? "pointerdown" : "mousedown", onResultDown);
+  document.addEventListener(pointer ? "pointermove" : "mousemove", move);
   document.addEventListener(pointer ? "pointerup" : "mouseup", release);
   document.addEventListener("pointercancel", release);
+
   byId("apply").onclick = apply;
   byId("detect").onclick = detect;
-  byId("reset").onclick = function () {
+  byId("runEnhanceOnly").onclick = runEnhanceOnly;
+  byId("runCleanOnly").onclick = runCleanOnly;
+  byId("warmup").onclick = () => {
+    if (busy) return;
+    const t0 = performance.now();
+    start("正在后台预热 OpenCV 5.0 与方向模型…");
+    tools.warmupImageCorrectionWorker("standard").then(() => {
+      status(`Worker 预热完成 (${Math.round(performance.now() - t0)}ms)`);
+      end();
+    }, end);
+  };
+  byId("reset").onclick = () => {
     resetCorners();
     status("已重置四角");
   };
+
   function updateDebug() {
     byId("debugPanel").scrollTop = 0;
     if (image) paint();
     else describe();
   }
+
   byId("debug").onchange = updateDebug;
-  byId("closeDebug").onclick = function () {
+  byId("closeDebug").onclick = () => {
     byId("debug").checked = false;
     updateDebug();
     byId("debug").focus();
   };
-  function handleKey(event: KeyboardEvent) {
+
+  const handleKey = (event: KeyboardEvent) => {
     if (event.key === "Escape" && byId("debug").checked) byId("closeDebug").click();
-  }
+  };
   document.addEventListener("keydown", handleKey);
+
   byId("manualCrop").onclick = cropSelection;
   byId("recrop").onclick = autoCrop;
-  byId("undoCrop").onclick = function () {
+  byId("undoCrop").onclick = () => {
     if (!backup || busy) return;
     result.width = backup.width;
     result.height = backup.height;
@@ -547,42 +719,43 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     setButtons();
     status("已撤销上一步编辑");
   };
-  (
-    [
-      ["left", -90],
-      ["right", 90],
-      ["flip", 180],
-    ] as const
-  ).forEach(function (action) {
-    byId(action[0]).onclick = function () {
+
+  for (const [id, deg] of [
+    ["left", -90],
+    ["right", 90],
+    ["flip", 180],
+  ] as const) {
+    byId(id).onclick = () => {
       if (!hasResult || busy) return;
-      replaceResult(0, 0, result.width, result.height, action[1]);
-      status("已旋转 " + action[1] + "°");
+      replaceResult(0, 0, result.width, result.height, deg);
+      status(`已旋转 ${deg}°`);
     };
-  });
-  byId("save").onclick = function () {
+  }
+
+  byId("save").onclick = () => {
     if (!hasResult || busy) return;
-    core.encode(result, "image/jpeg").then(
-      function (blob) {
-        var link = document.createElement("a"),
-          url = urlApi.createObjectURL(blob);
+    tools.canvasToBlob(result, "image/jpeg", 0.92).then(
+      (blob) => {
+        const link = document.createElement("a");
+        const url = urlApi.createObjectURL(blob);
         link.href = url;
-        link.download = "corrected.jpg";
+        link.download = "processed.jpg";
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        setTimeout(function () {
+        setTimeout(() => {
           urlApi.revokeObjectURL(url);
         }, 1000);
       },
-      function (error) {
-        status(error.message);
+      (error) => {
+        status(errorText(error));
       },
     );
   };
-  byId("sample").onclick = function () {
-    var demo = surface(1500, 1120),
-      ctx = context(demo);
+
+  byId("sample").onclick = () => {
+    const demo = surface(1500, 1120);
+    const ctx = context(demo);
     ctx.fillStyle = "#222830";
     ctx.fillRect(0, 0, 1500, 1120);
     ctx.translate(100, 175);
@@ -593,43 +766,97 @@ export function mountWorkbench(root: HTMLElement, client: Client): () => void {
     ctx.font = "bold 54px sans-serif";
     ctx.fillText("图片纠偏测试", 130, 126);
     ctx.font = "29px sans-serif";
-    for (var y = 212; y < 784; y += 60) {
+    for (let y = 212; y < 784; y += 60) {
       ctx.fillText("测试记录     说明与金额       123.45", 120, y);
       ctx.fillRect(120, y + 10, 980, 2);
     }
-    core.encode(demo, "image/png").then(open, function (error) {
-      status(error.message);
-    });
+    tools.canvasToBlob(demo, "image/png").then(open, (error) => status(errorText(error)));
   };
-  byId("image").onchange = function () {
+
+  byId("sampleDirty").onclick = () => {
+    byId("enableClean").checked = true;
+    byId("enableEnhance").checked = true;
+    const demo = surface(1500, 1120);
+    const ctx = context(demo);
+    ctx.fillStyle = "#1c222a";
+    ctx.fillRect(0, 0, 1500, 1120);
+    ctx.translate(115, 165);
+    ctx.rotate(-0.06);
+    // Uneven warm shadow gradient across the paper
+    const grad = ctx.createLinearGradient(0, 0, 1240, 860);
+    grad.addColorStop(0, "#ede2c8");
+    grad.addColorStop(0.55, "#dfd1b4");
+    grad.addColorStop(1, "#bcae92");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 1240, 860);
+    // Soft text + red stamp
+    ctx.fillStyle = "#48453e";
+    ctx.font = "bold 50px sans-serif";
+    ctx.fillText("清晰度增强与污渍清理测试", 120, 126);
+    ctx.font = "28px sans-serif";
+    for (let y = 216; y < 760; y += 62) {
+      ctx.fillText("票据明细     项目说明与金额       987.65", 120, y);
+      ctx.fillRect(120, y + 12, 960, 2);
+    }
+    // Red seal (must be preserved by stain cleaner!)
+    ctx.strokeStyle = "#c9302c";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(980, 680, 56, 0, Math.PI * 2);
+    ctx.stroke();
+    // Isolated dark specks & neutral stains
+    ctx.fillStyle = "#3c3a36";
+    const specks = [
+      [85, 80, 4],
+      [1120, 110, 5],
+      [620, 165, 4],
+      [1140, 420, 6],
+      [75, 540, 5],
+      [840, 805, 4],
+      [320, 800, 6],
+      [1160, 790, 4],
+    ];
+    for (const [sx, sy, sr] of specks) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    tools.canvasToBlob(demo, "image/png").then(open, (error) => status(errorText(error)));
+  };
+
+  byId("image").onchange = () => {
     const input = byId("image");
     const picked = input.files?.[0];
     input.value = "";
     if (picked) open(picked);
   };
-  var drop = byId("drop");
-  drop.ondragover = function (event) {
+
+  const drop = byId("drop");
+  drop.ondragover = (event) => {
     event.preventDefault();
     drop.className = "over";
   };
-  drop.ondragleave = function () {
+  drop.ondragleave = () => {
     drop.className = "";
   };
-  drop.ondrop = function (event) {
+  drop.ondrop = (event) => {
     event.preventDefault();
     drop.className = "";
     open(event.dataTransfer?.files[0]);
   };
+
   setButtons();
   status("请选择或拖入图片");
 
   return () => {
     disposed = true;
     previewPending = null;
+    source.removeEventListener(pointer ? "pointerdown" : "mousedown", onSourceDown);
+    result.removeEventListener(pointer ? "pointerdown" : "mousedown", onResultDown);
     document.removeEventListener(pointer ? "pointermove" : "mousemove", move);
     document.removeEventListener(pointer ? "pointerup" : "mouseup", release);
     document.removeEventListener("pointercancel", release);
     document.removeEventListener("keydown", handleKey);
-    client.disposeImageCorrectionWorker();
+    tools.disposeImageCorrectionWorker();
   };
 }

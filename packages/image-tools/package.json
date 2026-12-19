@@ -1,0 +1,68 @@
+{
+  "name": "image-tools",
+  "version": "2.0.0",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./core": {
+      "types": "./src/core/index.ts",
+      "import": "./src/core/index.ts"
+    },
+    "./correction": {
+      "types": "./src/correction/index.ts",
+      "import": "./src/correction/index.ts"
+    },
+    "./enhance": {
+      "types": "./src/enhance/index.ts",
+      "import": "./src/enhance/index.ts"
+    },
+    "./clean": {
+      "types": "./src/clean/index.ts",
+      "import": "./src/clean/index.ts"
+    },
+    "./dist/*": "./dist/*"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./core": {
+        "types": "./dist/core/index.d.ts",
+        "import": "./dist/core.js"
+      },
+      "./correction": {
+        "types": "./dist/correction/index.d.ts",
+        "import": "./dist/correction.js"
+      },
+      "./enhance": {
+        "types": "./dist/enhance/index.d.ts",
+        "import": "./dist/enhance.js"
+      },
+      "./clean": {
+        "types": "./dist/clean/index.d.ts",
+        "import": "./dist/clean.js"
+      },
+      "./dist/*": "./dist/*"
+    }
+  },
+  "scripts": {
+    "build": "vp build && vp build --config vite.legacy.config.ts && tsc --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.config.json"
+  },
+  "devDependencies": {
+    "@internal/vite-config": "workspace:*",
+    "vite-plus": "catalog:"
+  },
+  "dependencies": {
+    "@techstark/opencv-js": "catalog:",
+    "onnxruntime-web": "catalog:"
+  }
+}
