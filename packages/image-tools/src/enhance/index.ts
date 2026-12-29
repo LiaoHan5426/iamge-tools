@@ -1,13 +1,6 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
-import { decodeHtmlImage } from "../core/decode.js";
-import {
-  canvasToBlob,
-  createSurface,
-  getContext2d,
-  getImageDimensions,
-  releaseSurface,
-} from "../core/surface.js";
 import { measureDocumentImage } from "../core/image-stats.js";
+import { runSurfaceTransform } from "../core/surface.js";
 import { nowMs, type CanvasSurface } from "../core/types.js";
 import { resolveEnhanceParams } from "./auto.js";
 import { applyContrast } from "./contrast.js";
@@ -78,39 +71,20 @@ export async function enhanceImageFile(
   options: EnhanceOptions = {},
   cv?: OpenCv | null,
 ): Promise<EnhanceResult> {
-  if (!file || !file.size) throw new Error("请选择非空图片文件");
-  const started = nowMs();
-  const decodeStart = nowMs();
-  const image = await decodeHtmlImage(file);
-  const decodeMs = Math.round(nowMs() - decodeStart);
-  const { width, height } = getImageDimensions(image);
-  const surface = createSurface(width, height);
-  try {
-    const ctx = getContext2d(surface, true);
-    ctx.drawImage(image, 0, 0, width, height);
-    const out = applyEnhanceToSurface(surface, options, cv);
-    const encodeStart = nowMs();
-    const mimeType = file.type === "image/png" ? "image/png" : "image/jpeg";
-    const blob = await canvasToBlob(surface, mimeType, 0.92);
-    const encodeMs = Math.round(nowMs() - encodeStart);
-    return {
-      blob,
-      metadata: {
-        width,
-        height,
-        backend: out.backend,
-        sharpenApplied: out.sharpenApplied,
-        contrastApplied: out.contrastApplied,
-        params: out.params,
-        timings: {
-          decodeMs,
-          enhanceMs: out.elapsedMs,
-          encodeMs,
-          totalMs: Math.round(nowMs() - started),
-        },
-      },
-    };
-  } finally {
-    releaseSurface(surface);
-  }
+  const { blob, width, height, decodeMs, encodeMs, totalMs, output } = await runSurfaceTransform(
+    file,
+    (surface) => applyEnhanceToSurface(surface, options, cv),
+  );
+  return {
+    blob,
+    metadata: {
+      width,
+      height,
+      backend: output.backend,
+      sharpenApplied: output.sharpenApplied,
+      contrastApplied: output.contrastApplied,
+      params: output.params,
+      timings: { decodeMs, enhanceMs: output.elapsedMs, encodeMs, totalMs },
+    },
+  };
 }

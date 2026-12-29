@@ -1,15 +1,10 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
+import { clampByte } from "../core/pixel.js";
 import { createSurface, getContext2d, releaseSurface } from "../core/surface.js";
 import type { CanvasSurface } from "../core/types.js";
 
 export interface BackgroundNormalizeParams {
   strength: number;
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) return 0;
-  if (value >= 255) return 255;
-  return value | 0;
 }
 
 /**

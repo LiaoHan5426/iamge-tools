@@ -1,4 +1,5 @@
-import type { CanvasContext2D, CanvasSurface, ImageSource } from "./types.js";
+import { decodeHtmlImage } from "./decode.js";
+import { nowMs, type CanvasContext2D, type CanvasSurface, type ImageSource } from "./types.js";
 
 interface IeHtmlCanvasElement extends HTMLCanvasElement {
   msToBlob?: () => Blob;
@@ -120,4 +121,47 @@ export function readBlobAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
 
 export function isWorkerScope(): boolean {
   return typeof document === "undefined";
+}
+
+/**
+ * Decode `file` onto a temporary surface, run `apply`, and re-encode as PNG/JPEG.
+ * Shared by standalone `cleanImageFile` and `enhanceImageFile`.
+ */
+export async function runSurfaceTransform<T>(
+  file: Blob,
+  apply: (surface: CanvasSurface) => T,
+): Promise<{
+  blob: Blob;
+  width: number;
+  height: number;
+  decodeMs: number;
+  encodeMs: number;
+  totalMs: number;
+  output: T;
+}> {
+  if (!file || !file.size) throw new Error("请选择非空图片文件");
+  const started = nowMs();
+  const decodeStart = nowMs();
+  const image = await decodeHtmlImage(file);
+  const decodeMs = Math.round(nowMs() - decodeStart);
+  const { width, height } = getImageDimensions(image);
+  const surface = createSurface(width, height);
+  try {
+    getContext2d(surface, true).drawImage(image, 0, 0, width, height);
+    const output = apply(surface);
+    const encodeStart = nowMs();
+    const mimeType = file.type === "image/png" ? "image/png" : "image/jpeg";
+    const blob = await canvasToBlob(surface, mimeType, 0.92);
+    return {
+      blob,
+      width,
+      height,
+      decodeMs,
+      encodeMs: Math.round(nowMs() - encodeStart),
+      totalMs: Math.round(nowMs() - started),
+      output,
+    };
+  } finally {
+    releaseSurface(surface);
+  }
 }

@@ -1,6 +1,6 @@
 import { decodeImageBitmapRaw } from "../../core/decode.js";
 import { nowMs } from "../../core/types.js";
-import { largestInnerRectangle, shouldCorrectSkew } from "../geometry/math.js";
+import { shouldCorrectSkew } from "../geometry/math.js";
 import { analyzeSkewLowMemory } from "../geometry/skew.js";
 import { processDocumentSurface } from "../processor.js";
 import type {
@@ -8,78 +8,21 @@ import type {
   ImageCorrectionResult,
   OrientationPrediction,
   WorkerPayload,
-  WorkerRequest,
-  WorkerResponse,
 } from "../types.js";
 import type { DiagnosticReport } from "../diagnostics.js";
+import {
+  bindWorkerHandler,
+  createPreviewImageData,
+  isOrientationAccepted,
+  MAX_IMAGE_PIXELS,
+  transformBitmapToBlob,
+  type CorrectionWorkerScope,
+} from "./shared.js";
 
-interface LowMemoryWorkerScope {
-  onmessage: (event: MessageEvent<WorkerRequest>) => void;
-  postMessage(message: WorkerResponse): void;
-}
-
-const worker = self as unknown as LowMemoryWorkerScope;
-
-const ANALYSIS_PREVIEW_MAX = 768;
-const MAX_IMAGE_PIXELS = 16000000;
-const ORIENTATION_CONFIDENCE_THRESHOLD = 0.6;
-const ORIENTATION_MARGIN_THRESHOLD = 0.3;
-const ORIENTATION_CONSISTENCY_THRESHOLD = 0.75;
-
-function createPreview(bitmap: ImageBitmap): ImageData {
-  const longest = Math.max(bitmap.width, bitmap.height);
-  const scale = longest > ANALYSIS_PREVIEW_MAX ? ANALYSIS_PREVIEW_MAX / longest : 1;
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("OffscreenCanvas 2D 不可用");
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(bitmap, 0, 0, width, height);
-  return context.getImageData(0, 0, width, height);
-}
+const worker = self as unknown as CorrectionWorkerScope;
 
 function unavailablePrediction(): OrientationPrediction {
   return { orientation: 0, confidence: 0, margin: 0, consistency: 0 };
-}
-
-async function transformBitmapToBlob(
-  bitmap: ImageBitmap,
-  mimeType: string,
-  orientation: number,
-  deskewAngle: number,
-): Promise<Blob> {
-  const swapSides = orientation === 90 || orientation === 270;
-  const orientedWidth = swapSides ? bitmap.height : bitmap.width;
-  const orientedHeight = swapSides ? bitmap.width : bitmap.height;
-  const radians = (deskewAngle * Math.PI) / 180;
-  const { width, height } = largestInnerRectangle(orientedWidth, orientedHeight, deskewAngle);
-  const outputScale = Math.min(1, Math.sqrt(MAX_IMAGE_PIXELS / (width * height)));
-  const outputWidth = Math.max(1, Math.floor(width * outputScale));
-  const outputHeight = Math.max(1, Math.floor(height * outputScale));
-  const canvas = new OffscreenCanvas(outputWidth, outputHeight);
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("OffscreenCanvas 2D 不可用");
-  context.fillStyle = "#fff";
-  context.fillRect(0, 0, outputWidth, outputHeight);
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.scale(outputScale, outputScale);
-  context.translate(width / 2, height / 2);
-  context.rotate(-radians);
-  if (orientation === 90) context.rotate(-Math.PI / 2);
-  else if (orientation === 180) context.rotate(Math.PI);
-  else if (orientation === 270) context.rotate(Math.PI / 2);
-  context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
-  context.save();
-  context.setTransform(1, 0, 0, 1, 0, 0);
-  context.globalCompositeOperation = "destination-over";
-  context.fillStyle = "#fff";
-  context.fillRect(0, 0, outputWidth, outputHeight);
-  context.restore();
-  const outputType = mimeType === "image/png" ? "image/png" : "image/jpeg";
-  return canvas.convertToBlob({ type: outputType, quality: 0.92 });
 }
 
 async function correctImage(
@@ -110,17 +53,13 @@ async function correctImage(
     }
 
     const skewStart = nowMs();
-    const preview = createPreview(bitmap);
+    const preview = createPreviewImageData(bitmap);
     const analysis = analyzeSkewLowMemory(preview);
     const skewMs = Math.round(nowMs() - skewStart);
 
     const prediction = payload.orientationPrediction || unavailablePrediction();
     const orientationAvailable = Boolean(payload.orientationPrediction);
-    const orientationAccepted =
-      orientationAvailable &&
-      prediction.confidence >= ORIENTATION_CONFIDENCE_THRESHOLD &&
-      prediction.margin >= ORIENTATION_MARGIN_THRESHOLD &&
-      prediction.consistency >= ORIENTATION_CONSISTENCY_THRESHOLD;
+    const orientationAccepted = orientationAvailable && isOrientationAccepted(prediction);
     const orientationApplied = orientationAccepted && prediction.orientation !== 0;
     const deskewApplied = shouldCorrectSkew(analysis);
     const corrected = orientationApplied || deskewApplied;
@@ -220,28 +159,4 @@ async function correctImage(
   }
 }
 
-worker.onmessage = async ({ data }) => {
-  try {
-    const report: DiagnosticReport = data.payload.diagnostics
-      ? (stage, details, snapshot) => {
-          worker.postMessage({
-            requestId: data.requestId,
-            diagnostic: true,
-            stage,
-            details,
-            snapshot,
-          });
-        }
-      : () => undefined;
-    const result = await correctImage(data.payload, report);
-    worker.postMessage({ requestId: data.requestId, ok: true, result });
-  } catch (error) {
-    const err = error as Error;
-    worker.postMessage({
-      requestId: data.requestId,
-      ok: false,
-      error: err && err.message ? err.message : String(error),
-      fatal: false,
-    });
-  }
-};
+bindWorkerHandler(worker, correctImage);

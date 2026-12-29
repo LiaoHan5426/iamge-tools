@@ -1,4 +1,5 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
+import { clampByte } from "../core/pixel.js";
 import { getContext2d } from "../core/surface.js";
 import type { CanvasSurface } from "../core/types.js";
 
@@ -6,12 +7,6 @@ export interface SharpenParams {
   amount: number;
   radius: number;
   threshold: number;
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) return 0;
-  if (value >= 255) return 255;
-  return value | 0;
 }
 
 function separableBoxBlurRgb(

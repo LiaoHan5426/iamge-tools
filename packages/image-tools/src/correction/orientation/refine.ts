@@ -1,3 +1,4 @@
+import { toGrayscaleBuffer } from "../../core/pixel.js";
 import {
   createSurface,
   getContext2d,
@@ -66,10 +67,7 @@ function selectTextTiles(image: ImageSource): TextTile[] {
     releaseSurface(sample);
   }
 
-  const g = new Uint8Array(W * H);
-  for (let i = 0; i < g.length; i += 1) {
-    g[i] = (data[i * 4] * 77 + data[i * 4 + 1] * 150 + data[i * 4 + 2] * 29) >> 8;
-  }
+  const g = toGrayscaleBuffer(data, W * H);
   const stride = W + 1;
   const integral = new Float64Array(stride * (H + 1));
   for (let y = 0; y < H; y += 1) {
@@ -206,10 +204,7 @@ async function refineOnClearRegion(
   const a = ctx.getImageData(0, 0, c.width, c.height).data;
   const W = c.width;
   const H = c.height;
-  const g = new Uint8Array(W * H);
-  for (let i = 0; i < g.length; i += 1) {
-    g[i] = (a[i * 4] * 77 + a[i * 4 + 1] * 150 + a[i * 4 + 2] * 29) >> 8;
-  }
+  const g = toGrayscaleBuffer(a, W * H);
   releaseSurface(c);
 
   const weight = [0, 0];
@@ -294,10 +289,7 @@ export async function refineDirection(
   const ctx = getContext2d(sample, true);
   ctx.drawImage(image, 0, 0, sample.width, sample.height);
   const data = ctx.getImageData(0, 0, sample.width, sample.height).data;
-  const g = new Uint8Array(sample.width * sample.height);
-  for (let i = 0; i < g.length; i += 1) {
-    g[i] = (data[i * 4] * 77 + data[i * 4 + 1] * 150 + data[i * 4 + 2] * 29) >> 8;
-  }
+  const g = toGrayscaleBuffer(data, sample.width * sample.height);
   const box = insetReceiptBounds(g, data, sample.width, sample.height, 0.025);
   if (!box) {
     releaseSurface(sample);

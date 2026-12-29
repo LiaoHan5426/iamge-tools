@@ -1,4 +1,5 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
+import { clampByte, pixelChroma, pixelLuminance, toGrayscaleBuffer } from "../core/pixel.js";
 import { getContext2d } from "../core/surface.js";
 import type { CanvasSurface } from "../core/types.js";
 
@@ -11,12 +12,6 @@ export interface StainCleanParams {
 export interface StainCleanOutput {
   backend: "opencv" | "js";
   stainsCleaned: number;
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) return 0;
-  if (value >= 255) return 255;
-  return value | 0;
 }
 
 /**
@@ -56,8 +51,8 @@ export function removeStainsAndSpecks(
       const inv = 1 - blend;
       for (let i = 0; i < data.length; i += 4) {
         // Apply median smoothing primarily on light/neutral pixels so sharp dark text stays crisp.
-        const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
-        const medLum = (medData[i] * 77 + medData[i + 1] * 150 + medData[i + 2] * 29) >> 8;
+        const lum = pixelLuminance(data, i);
+        const medLum = pixelLuminance(medData, i);
         if (medLum - lum >= 18) {
           data[i] = clampByte(data[i] * inv + medData[i] * blend);
           data[i + 1] = clampByte(data[i + 1] * inv + medData[i + 1] * blend);
@@ -78,11 +73,7 @@ export function removeStainsAndSpecks(
 
   // Stage 2: Detect isolated dark/smudge components surrounded by clean paper.
   const total = width * height;
-  const gray = new Uint8Array(total);
-  for (let i = 0; i < total; i += 1) {
-    const j = i * 4;
-    gray[i] = (data[j] * 77 + data[j + 1] * 150 + data[j + 2] * 29) >> 8;
-  }
+  const gray = toGrayscaleBuffer(data, total);
 
   // Estimate local paper reference using a coarse tile 75th-percentile / high-brightness map.
   const tileSize = Math.max(16, maxStainSize * 2);
@@ -101,9 +92,8 @@ export function removeStainsAndSpecks(
       for (let y = y0; y < y1; y += 3) {
         for (let x = x0; x < x1; x += 3) {
           const idx = y * width + x;
-          const j = idx * 4;
           samples.push(gray[idx]);
-          chromas.push(Math.max(data[j], data[j + 1], data[j + 2]) - Math.min(data[j], data[j + 1], data[j + 2]));
+          chromas.push(pixelChroma(data, idx * 4));
         }
       }
       samples.sort((a, b) => a - b);
@@ -124,12 +114,7 @@ export function removeStainsAndSpecks(
       if (ref < 155) continue;
       if (ref - gray[idx] < deltaThreshold) continue;
       // Protect colored stamps / red seals / blue ink relative to local paper tint
-      const j = idx * 4;
-      const r = data[j];
-      const gVal = data[j + 1];
-      const b = data[j + 2];
-      const chroma = Math.max(r, gVal, b) - Math.min(r, gVal, b);
-      if (chroma > Math.max(35, tileChroma[tileIdx] + 35)) continue;
+      if (pixelChroma(data, idx * 4) > Math.max(35, tileChroma[tileIdx] + 35)) continue;
       mask[idx] = 1;
     }
   }
@@ -233,20 +218,16 @@ export function removeStainsAndSpecks(
       const cy = (idx / width) | 0;
       const cx = idx - cy * width;
       for (let dy = -haloRadius; dy <= haloRadius; dy += 1) {
-        const ny = cy + dy;
-        if (ny < 0 || ny >= height) continue;
+        const py = cy + dy;
+        if (py < 0 || py >= height) continue;
         for (let dx = -haloRadius; dx <= haloRadius; dx += 1) {
           if (dx * dx + dy * dy > haloRadius * haloRadius + 1) continue;
-          const nx = cx + dx;
-          if (nx < 0 || nx >= width) continue;
-          const nIdx = ny * width + nx;
+          const px = cx + dx;
+          if (px < 0 || px >= width) continue;
+          const nIdx = py * width + px;
           if (dilated.has(nIdx)) continue;
           // Only protect strongly chromatic stamps/ink; warm tinted paper can have chroma ~30-45.
-          const nj = nIdx * 4;
-          const nr = data[nj];
-          const ng = data[nj + 1];
-          const nb = data[nj + 2];
-          if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) > localChromaLimit) continue;
+          if (pixelChroma(data, nIdx * 4) > localChromaLimit) continue;
           dilated.add(nIdx);
         }
       }

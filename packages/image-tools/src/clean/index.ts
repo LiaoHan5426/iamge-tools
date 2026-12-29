@@ -1,13 +1,6 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
-import { decodeHtmlImage } from "../core/decode.js";
-import {
-  canvasToBlob,
-  createSurface,
-  getContext2d,
-  getImageDimensions,
-  releaseSurface,
-} from "../core/surface.js";
 import { measureDocumentImage } from "../core/image-stats.js";
+import { runSurfaceTransform } from "../core/surface.js";
 import { nowMs, type CanvasSurface } from "../core/types.js";
 import { resolveCleanParams } from "./auto.js";
 import { normalizePaperBackground } from "./background.js";
@@ -80,39 +73,20 @@ export async function cleanImageFile(
   options: CleanOptions = {},
   cv?: OpenCv | null,
 ): Promise<CleanResult> {
-  if (!file || !file.size) throw new Error("请选择非空图片文件");
-  const started = nowMs();
-  const decodeStart = nowMs();
-  const image = await decodeHtmlImage(file);
-  const decodeMs = Math.round(nowMs() - decodeStart);
-  const { width, height } = getImageDimensions(image);
-  const surface = createSurface(width, height);
-  try {
-    const ctx = getContext2d(surface, true);
-    ctx.drawImage(image, 0, 0, width, height);
-    const out = applyCleanToSurface(surface, options, cv);
-    const encodeStart = nowMs();
-    const mimeType = file.type === "image/png" ? "image/png" : "image/jpeg";
-    const blob = await canvasToBlob(surface, mimeType, 0.92);
-    const encodeMs = Math.round(nowMs() - encodeStart);
-    return {
-      blob,
-      metadata: {
-        width,
-        height,
-        backend: out.backend,
-        backgroundNormalized: out.backgroundNormalized,
-        stainsCleaned: out.stainsCleaned,
-        params: out.params,
-        timings: {
-          decodeMs,
-          cleanMs: out.elapsedMs,
-          encodeMs,
-          totalMs: Math.round(nowMs() - started),
-        },
-      },
-    };
-  } finally {
-    releaseSurface(surface);
-  }
+  const { blob, width, height, decodeMs, encodeMs, totalMs, output } = await runSurfaceTransform(
+    file,
+    (surface) => applyCleanToSurface(surface, options, cv),
+  );
+  return {
+    blob,
+    metadata: {
+      width,
+      height,
+      backend: output.backend,
+      backgroundNormalized: output.backgroundNormalized,
+      stainsCleaned: output.stainsCleaned,
+      params: output.params,
+      timings: { decodeMs, cleanMs: output.elapsedMs, encodeMs, totalMs },
+    },
+  };
 }

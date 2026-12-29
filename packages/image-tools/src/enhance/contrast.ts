@@ -1,16 +1,11 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
+import { clampByte, pixelLuminance } from "../core/pixel.js";
 import { getContext2d } from "../core/surface.js";
 import type { CanvasSurface } from "../core/types.js";
 
 export interface ContrastParams {
   strength: number;
   clahe: boolean;
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) return 0;
-  if (value >= 255) return 255;
-  return value | 0;
 }
 
 interface ClaheInstance {
@@ -82,7 +77,7 @@ export function applyContrast(
         const r = data[i];
         const gVal = data[i + 1];
         const b = data[i + 2];
-        const origLum = (r * 77 + gVal * 150 + b * 29) >> 8;
+        const origLum = pixelLuminance(data, i);
         // Protect bright flat white paper from CLAHE tile-noise darkening
         const paperWeight = origLum >= 240 ? 0 : origLum <= 205 ? 1 : (240 - origLum) / 35;
         if (paperWeight <= 0) continue;
@@ -121,7 +116,7 @@ export function applyContrast(
   const hist = new Uint32Array(256);
   const pixelCount = width * height;
   for (let i = 0; i < data.length; i += 4) {
-    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    const lum = pixelLuminance(data, i);
     hist[lum] += 1;
   }
 

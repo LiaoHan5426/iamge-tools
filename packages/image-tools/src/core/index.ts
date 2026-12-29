@@ -22,6 +22,18 @@ export {
   type OrtEnvironment,
 } from "./ort.js";
 export {
+  clamp,
+  clampByte,
+  median,
+  pixelChroma,
+  pixelLuminance,
+  quantile,
+  rgbLuminance,
+  round2,
+  toGrayscaleBuffer,
+  trimmedMeanRgb,
+} from "./pixel.js";
+export {
   canvasToBlob,
   createSurface,
   getContext2d,
@@ -29,6 +41,7 @@ export {
   isWorkerScope,
   readBlobAsArrayBuffer,
   releaseSurface,
+  runSurfaceTransform,
   scaleToLimit,
 } from "./surface.js";
 export {

@@ -69,10 +69,9 @@ export const lintConfig: NonNullable<UserConfig["lint"]> = {
     },
     {
       // DedicatedWorkerGlobalScope.postMessage(message, transfer) does not accept targetOrigin.
-      files: ["**/*.worker.ts"],
+      files: ["**/*.worker.ts", "**/workers/*.ts"],
       rules: {
         "unicorn/require-post-message-target-origin": "off",
-        "unicorn/prefer-add-event-listener": "off",
       },
     },
   ],

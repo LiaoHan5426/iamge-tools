@@ -1,4 +1,5 @@
 import { resolveAutoParams, type DocumentImageStats } from "../core/image-stats.js";
+import { clamp, round2 } from "../core/pixel.js";
 import type { EnhanceOptions, EnhanceParams, ResolvedEnhanceParams } from "./types.js";
 
 /** Used when `auto: false`, and for fields the caller left out of an explicitly disabled step. */
@@ -9,10 +10,6 @@ export const ENHANCE_DEFAULTS: EnhanceParams = {
   contrast: 0.35,
   clahe: true,
 };
-
-const clamp = (value: number, min: number, max: number): number =>
-  Math.max(min, Math.min(max, value));
-const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 export function estimateEnhanceParams(stats: DocumentImageStats): EnhanceParams {
   const hasText = stats.contrast >= 20 && stats.inkCoverage >= 0.002;

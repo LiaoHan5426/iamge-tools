@@ -1,4 +1,5 @@
 import { resolveAutoParams, type DocumentImageStats } from "../core/image-stats.js";
+import { clamp, round2 } from "../core/pixel.js";
 import type { CleanOptions, CleanParams, ResolvedCleanParams } from "./types.js";
 
 /** Used when `auto: false`, and for fields the caller left out of an explicitly disabled step. */
@@ -10,10 +11,6 @@ export const CLEAN_DEFAULTS: CleanParams = {
   maxStainSize: 18,
   denoise: 0.25,
 };
-
-const clamp = (value: number, min: number, max: number): number =>
-  Math.max(min, Math.min(max, value));
-const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 /** Below this the paper is already evenly lit, white and untinted. */
 const BACKGROUND_NEED_MIN = 0.25;

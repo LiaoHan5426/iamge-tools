@@ -254,7 +254,9 @@ export function mountWorkbench(root: HTMLElement, tools: ImageToolsApi): () => v
       return;
     }
     const tag = [mode, backend].filter(Boolean).join(" · ");
-    summary.textContent = tag ? `总耗时 ${timings.totalMs}ms · ${tag}` : `总耗时 ${timings.totalMs}ms`;
+    summary.textContent = tag
+      ? `总耗时 ${timings.totalMs}ms · ${tag}`
+      : `总耗时 ${timings.totalMs}ms`;
   };
 
   // Bind live slider readouts
@@ -484,8 +486,7 @@ export function mountWorkbench(root: HTMLElement, tools: ImageToolsApi): () => v
       targetCanvas.width = result.width;
       targetCanvas.height = result.height;
       context(targetCanvas).drawImage(result, 0, 0);
-      byId("imageViewerTitle").textContent =
-        `处理结果预览 (${result.width} × ${result.height})`;
+      byId("imageViewerTitle").textContent = `处理结果预览 (${result.width} × ${result.height})`;
     }
     byId("imageViewerSwitch").disabled = !image || !hasResult;
     byId("imageViewer").hidden = false;
@@ -715,7 +716,7 @@ export function mountWorkbench(root: HTMLElement, tools: ImageToolsApi): () => v
         orientationStrategy: byId("orientationStrategy").value as OrientationStrategy,
         deskew: byId("deskew").checked,
         crop: byId("crop").checked,
-        segmentation: enableSegmentation ? true : false,
+        segmentation: enableSegmentation,
         enhance: enableEnhance ? readEnhanceOptions() : false,
         clean: enableClean ? readCleanOptions() : false,
         tools: {
