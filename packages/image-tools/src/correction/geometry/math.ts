@@ -1,3 +1,4 @@
+import { roundTo } from "../../core/pixel.js";
 import type { OrientationPrediction, Point2D } from "../types.js";
 
 const SMALL_ANGLE_CONFIDENCE = 0.65;
@@ -35,10 +36,7 @@ export interface SkewAnalysis {
 
 export type ProjectiveMatrix = [number, number, number, number, number, number, number, number];
 
-function round(value: number, digits = 3): number {
-  const factor = Math.pow(10, digits);
-  return Math.round(value * factor) / factor;
-}
+const round = roundTo;
 
 export function cross(a: Point2D, b: Point2D, c: Point2D): number {
   return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -58,6 +56,28 @@ export function isValidQuad(points: readonly Point2D[]): boolean {
     if (cross(points[i], points[(i + 1) % 4], points[(i + 2) % 4]) <= 1) return false;
   }
   return quadArea(points) > 100;
+}
+
+export function orderQuadClockwise(pts: Point2D[], normalized = false): Point2D[] | null {
+  if (pts.length !== 4) return null;
+  const sums = pts.map((p) => p[0] + p[1]);
+  const diffs = pts.map((p) => p[0] - p[1]);
+  let tl = 0;
+  let br = 0;
+  let tr = 0;
+  let bl = 0;
+  for (let i = 1; i < 4; i += 1) {
+    if (sums[i] < sums[tl]) tl = i;
+    if (sums[i] > sums[br]) br = i;
+    if (diffs[i] > diffs[tr]) tr = i;
+    if (diffs[i] < diffs[bl]) bl = i;
+  }
+  if (new Set([tl, tr, br, bl]).size !== 4) return null;
+  const ordered: Point2D[] = [pts[tl], pts[tr], pts[br], pts[bl]];
+  const checkPts: Point2D[] = normalized
+    ? ordered.map(([x, y]): Point2D => [x * 1000, y * 1000])
+    : ordered;
+  return isValidQuad(checkPts) ? ordered : null;
 }
 
 export function distance(a: Point2D, b: Point2D): number {

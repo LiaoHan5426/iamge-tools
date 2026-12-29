@@ -22,6 +22,6 @@ if (typeof window !== "undefined") {
 
 export * from "./clean/index.js";
 export * from "./core/index.js";
-export { processImageFile, type ImagePipelineOptions } from "./core/pipeline.js";
+export { processImageFile, type ImagePipelineOptions } from "./pipeline.js";
 export * from "./correction/index.js";
 export * from "./enhance/index.js";

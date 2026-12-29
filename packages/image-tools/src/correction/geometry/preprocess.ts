@@ -1,4 +1,5 @@
 import type { CV as OpenCv, Mat } from "@techstark/opencv-js";
+import { pixelLuminance, quantile } from "../../core/pixel.js";
 
 export interface PreviewQualityStats {
   median: number;
@@ -26,7 +27,7 @@ export function inspectPreviewQuality(source: Mat): PreviewQualityStats {
   for (let y = Math.floor(h * 0.1); y < h * 0.9; y += step) {
     for (let x = Math.floor(w * 0.1); x < w * 0.9; x += step) {
       const idx = (y * w + x) * 4;
-      const lum = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+      const lum = pixelLuminance(data, idx);
       samples.push(lum);
       const q = (y >= halfH ? 2 : 0) + (x >= halfW ? 1 : 0);
       qSum[q] += lum;
@@ -37,10 +38,9 @@ export function inspectPreviewQuality(source: Mat): PreviewQualityStats {
   if (!samples.length) {
     return { median: 200, contrastSpan: 180, quadrantDiff: 0, needsEnhancement: false };
   }
-  samples.sort((a, b) => a - b);
-  const p10 = samples[Math.floor(samples.length * 0.1)];
-  const median = samples[samples.length >> 1];
-  const p90 = samples[Math.floor(samples.length * 0.9)];
+  const p10 = quantile(samples, 0.1);
+  const median = quantile(samples, 0.5);
+  const p90 = quantile(samples, 0.9);
   const contrastSpan = p90 - p10;
 
   let minQ = 255;

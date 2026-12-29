@@ -119,6 +119,34 @@ export function readBlobAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
   });
 }
 
+/**
+ * Draw `source` onto a temporary surface scaled so its longest side is at most `maxSide`,
+ * returning the resulting `ImageData` and scaled dimensions before releasing the surface.
+ */
+export function sampleSurface(
+  source: ImageSource,
+  maxSide: number,
+  highQuality = false,
+): { width: number; height: number; imageData: ImageData } {
+  const { width: srcWidth, height: srcHeight } = getImageDimensions(source);
+  const longest = Math.max(srcWidth, srcHeight);
+  const scale = longest > maxSide ? maxSide / longest : 1;
+  const width = Math.max(1, Math.round(srcWidth * scale));
+  const height = Math.max(1, Math.round(srcHeight * scale));
+  const surface = createSurface(width, height);
+  try {
+    const context = getContext2d(surface, true);
+    if (highQuality) {
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+    }
+    context.drawImage(source, 0, 0, width, height);
+    return { width, height, imageData: context.getImageData(0, 0, width, height) };
+  } finally {
+    releaseSurface(surface);
+  }
+}
+
 export function isWorkerScope(): boolean {
   return typeof document === "undefined";
 }

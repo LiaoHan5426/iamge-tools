@@ -4,35 +4,13 @@ import { createSurface, getContext2d, releaseSurface } from "../../core/surface.
 import type { ImageSource } from "../../core/types.js";
 import type { DocumentSegmentationOptions, Point2D } from "../types.js";
 import type { DetectedPaperQuad } from "./contour.js";
-import { isValidQuad, quadArea } from "./math.js";
+import { orderQuadClockwise, quadArea } from "./math.js";
 
 /** Built-in Apache-2.0 DocAligner LCNet100 corner-heatmap ONNX model relative asset path. */
 export const DEFAULT_SEGMENTATION_MODEL = "models/docaligner-lcnet100.onnx";
 
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
-}
-
-function orderQuadClockwise(pts: Point2D[], normalized = false): Point2D[] | null {
-  if (pts.length !== 4) return null;
-  const sums = pts.map((p) => p[0] + p[1]);
-  const diffs = pts.map((p) => p[0] - p[1]);
-  let tl = 0;
-  let br = 0;
-  let tr = 0;
-  let bl = 0;
-  for (let i = 1; i < 4; i += 1) {
-    if (sums[i] < sums[tl]) tl = i;
-    if (sums[i] > sums[br]) br = i;
-    if (diffs[i] > diffs[tr]) tr = i;
-    if (diffs[i] < diffs[bl]) bl = i;
-  }
-  if (new Set([tl, tr, br, bl]).size !== 4) return null;
-  const ordered: Point2D[] = [pts[tl], pts[tr], pts[br], pts[bl]];
-  const checkPts: Point2D[] = normalized
-    ? ordered.map(([x, y]): Point2D => [x * 1000, y * 1000])
-    : ordered;
-  return isValidQuad(checkPts) ? ordered : null;
 }
 
 function isNearlyFullFrame(quad: Point2D[]): boolean {

@@ -30,6 +30,7 @@ export {
   quantile,
   rgbLuminance,
   round2,
+  roundTo,
   toGrayscaleBuffer,
   trimmedMeanRgb,
 } from "./pixel.js";
@@ -42,6 +43,7 @@ export {
   readBlobAsArrayBuffer,
   releaseSurface,
   runSurfaceTransform,
+  sampleSurface,
   scaleToLimit,
 } from "./surface.js";
 export {

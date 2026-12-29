@@ -1,20 +1,14 @@
 import type { CV as OpenCv, Mat } from "@techstark/opencv-js";
-import { createSurface, getContext2d, releaseSurface } from "../../core/surface.js";
+import { pixelLuminance, quantile } from "../../core/pixel.js";
+import { sampleSurface } from "../../core/surface.js";
 import type { CanvasSurface } from "../../core/types.js";
 import { selectSkewResult, type SkewAnalysis } from "./math.js";
 
 const DEFAULT_MAX_ANGLE = 10;
 const DEFAULT_ANGLE_STEP = 0.25;
 
-function luminance(data: Uint8ClampedArray, index: number): number {
-  return (data[index] * 77 + data[index + 1] * 150 + data[index + 2] * 29) >> 8;
-}
-
 function percentile(values: number[], ratio: number): number {
-  if (!values.length) return 255;
-  const sorted = [...values];
-  sorted.sort((left, right) => left - right);
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * ratio))];
+  return values.length ? quantile(values, ratio) : 255;
 }
 
 function projectionScore(
@@ -70,7 +64,7 @@ export function analyzeSkewLowMemory(
   const sampledGray: number[] = [];
   for (let y = 0; y < height; y += sampleStep * 4) {
     for (let x = 0; x < width; x += sampleStep * 4) {
-      sampledGray.push(luminance(data, (y * width + x) * 4));
+      sampledGray.push(pixelLuminance(data, (y * width + x) * 4));
     }
   }
   const darkThreshold = Math.min(210, percentile(sampledGray, 0.45) + 35);
@@ -78,10 +72,10 @@ export function analyzeSkewLowMemory(
   for (let y = sampleStep; y < height - sampleStep; y += sampleStep) {
     for (let x = sampleStep; x < width - sampleStep; x += sampleStep) {
       const index = (y * width + x) * 4;
-      const gray = luminance(data, index);
+      const gray = pixelLuminance(data, index);
       if (gray >= darkThreshold) continue;
-      const above = luminance(data, ((y - sampleStep) * width + x) * 4);
-      const below = luminance(data, ((y + sampleStep) * width + x) * 4);
+      const above = pixelLuminance(data, ((y - sampleStep) * width + x) * 4);
+      const below = pixelLuminance(data, ((y + sampleStep) * width + x) * 4);
       const verticalEdge = Math.max(above, below) - gray;
       if (verticalEdge < 18) continue;
       points.push({ x, y, weight: Math.min(255, darkThreshold - gray + verticalEdge) });
@@ -208,15 +202,9 @@ export function rotateBoundOpenCv(cv: OpenCv, source: Mat, angle: number): Mat {
 
 /** Compare the fallback rotation with the original horizontal projection of ink. */
 export function improvesAlignment(surface: CanvasSurface, angle: number): boolean {
-  const scale = Math.min(1, 900 / Math.max(surface.width, surface.height));
-  const w = Math.round(surface.width * scale);
-  const h = Math.round(surface.height * scale);
+  const { width: w, height: h, imageData } = sampleSurface(surface, 900);
   if (w < 40 || h < 40) return false;
-  const sample = createSurface(w, h);
-  const ctx = getContext2d(sample, true);
-  ctx.drawImage(surface, 0, 0, w, h);
-  const data = ctx.getImageData(0, 0, w, h).data;
-  releaseSurface(sample);
+  const data = imageData.data;
 
   const slope = Math.tan((angle * Math.PI) / 180);
   if (!Number.isFinite(slope) || Math.abs(slope) > 1) return false;

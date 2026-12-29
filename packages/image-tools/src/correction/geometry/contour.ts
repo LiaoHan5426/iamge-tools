@@ -7,35 +7,13 @@ import {
 } from "../../core/surface.js";
 import type { ImageSource } from "../../core/types.js";
 import type { Point2D } from "../types.js";
-import { isValidQuad, quadArea } from "./math.js";
+import { orderQuadClockwise, quadArea } from "./math.js";
 
 export interface DetectedPaperQuad {
   points: Point2D[];
   name: string;
   confidence?: number;
   fromNeuralSegmentation?: boolean;
-}
-
-/** Order 4 arbitrary corner points clockwise starting from top-left: [TL, TR, BR, BL]. */
-function orderQuadClockwise(pts: Point2D[]): Point2D[] | null {
-  if (pts.length !== 4) return null;
-  const sums = pts.map((p) => p[0] + p[1]);
-  const diffs = pts.map((p) => p[0] - p[1]);
-
-  let tl = 0;
-  let br = 0;
-  let tr = 0;
-  let bl = 0;
-  for (let i = 1; i < 4; i += 1) {
-    if (sums[i] < sums[tl]) tl = i;
-    if (sums[i] > sums[br]) br = i;
-    if (diffs[i] > diffs[tr]) tr = i;
-    if (diffs[i] < diffs[bl]) bl = i;
-  }
-  const indices = new Set([tl, tr, br, bl]);
-  if (indices.size !== 4) return null;
-  const ordered: Point2D[] = [pts[tl], pts[tr], pts[br], pts[bl]];
-  return isValidQuad(ordered) ? ordered : null;
 }
 
 /** Extract the best convex 4-corner polygon from a binary edge or foreground mask. */

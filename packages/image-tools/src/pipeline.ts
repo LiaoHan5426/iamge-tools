@@ -1,14 +1,15 @@
-import type { CleanOptions } from "../clean/types.js";
-import { correctImageFile } from "../correction/client.js";
+import type { CleanOptions } from "./clean/types.js";
+import { correctImageFile } from "./correction/client.js";
 import type {
   CorrectionDiagnostics,
+  DocumentSegmentationOptions,
   ImageCorrectionOptions,
   ImageCorrectionResult,
   ImageCorrectionTools,
   OrientationStrategy,
-} from "../correction/types.js";
-import type { EnhanceOptions } from "../enhance/types.js";
-import type { ImageProcessingMode } from "./types.js";
+} from "./correction/types.js";
+import type { EnhanceOptions } from "./enhance/types.js";
+import type { ImageProcessingMode } from "./core/types.js";
 
 export interface ImagePipelineOptions {
   /** Execution mode: auto | standard | low-memory | compatibility. */
@@ -22,7 +23,7 @@ export interface ImagePipelineOptions {
         deskew?: boolean;
         crop?: boolean;
         tools?: ImageCorrectionTools;
-        segmentation?: boolean | import("../correction/types.js").DocumentSegmentationOptions;
+        segmentation?: boolean | DocumentSegmentationOptions;
       };
   /** Background lighting normalization & stain removal; `true` estimates all parameters. */
   clean?: CleanOptions | boolean;

@@ -2,7 +2,7 @@
 import "virtual:ie11-polyfills";
 import { applyCleanToSurface, cleanImageFile } from "../clean/index.js";
 import type { CleanOptions } from "../clean/types.js";
-import type { ImagePipelineOptions } from "../core/pipeline.js";
+import type { ImagePipelineOptions } from "../pipeline.js";
 import { canvasToBlob } from "../core/surface.js";
 import { compatImageCorrectionCapability, correctImageFileCompat } from "../correction/compat.js";
 import { cropBounds } from "../correction/crop/bounds.js";

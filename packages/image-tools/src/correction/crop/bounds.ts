@@ -1,10 +1,5 @@
-import { quantile, toGrayscaleBuffer } from "../../core/pixel.js";
-import {
-  createSurface,
-  getContext2d,
-  getImageDimensions,
-  releaseSurface,
-} from "../../core/surface.js";
+import { pixelChroma, quantile, toGrayscaleBuffer } from "../../core/pixel.js";
+import { sampleSurface } from "../../core/surface.js";
 import type { ImageSource } from "../../core/types.js";
 import type { CropResult, RectBox } from "../types.js";
 import {
@@ -20,16 +15,9 @@ import {
 } from "./strategies.js";
 
 export function cropBounds(out: ImageSource, padding: number): CropResult | false {
-  const { width: srcWidth, height: srcHeight } = getImageDimensions(out);
-  const k = Math.min(1, 1000 / Math.max(srcWidth, srcHeight));
-  const w = Math.max(1, Math.round(srcWidth * k));
-  const h = Math.max(1, Math.round(srcHeight * k));
-  const c = createSurface(w, h);
-  const ctx = getContext2d(c, true);
-  ctx.drawImage(out, 0, 0, w, h);
-  const a = ctx.getImageData(0, 0, w, h).data;
+  const { width: w, height: h, imageData } = sampleSurface(out, 1000);
+  const a = imageData.data;
   const g = toGrayscaleBuffer(a, w * h);
-  releaseSurface(c);
 
   if (w < 80 || h < 80) return false;
 
@@ -142,9 +130,6 @@ export function cropBounds(out: ImageSource, padding: number): CropResult | fals
     return wide ? { box: combineRim(wide), kind: "content", width: w, height: h } : rimFallback();
   }
 
-  const saturation = (j: number): number =>
-    Math.max(a[j], a[j + 1], a[j + 2]) - Math.min(a[j], a[j + 1], a[j + 2]);
-
   let l = q[0];
   let t = q[1];
   let r = q[2];
@@ -158,17 +143,17 @@ export function cropBounds(out: ImageSource, padding: number): CropResult | fals
       const i = y * w + x;
       const j = i * 4;
       const v = g[i];
-      const chroma = saturation(j);
+      const chroma = pixelChroma(a, j);
       const horizontal = x >= 2 && x < w - 2 ? Math.min(g[i - 2], g[i + 2]) - v : 0;
       const vertical = y >= 2 && y < h - 2 ? Math.min(g[i - w * 2], g[i + w * 2]) - v : 0;
       const contrast = Math.max(horizontal, vertical);
       let nearbyChroma = chroma;
       if (x >= 2 && x < w - 2 && y >= 2 && y < h - 2) {
         nearbyChroma = Math.min(
-          saturation(j - 8),
-          saturation(j + 8),
-          saturation(j - w * 8),
-          saturation(j + w * 8),
+          pixelChroma(a, j - 8),
+          pixelChroma(a, j + 8),
+          pixelChroma(a, j - w * 8),
+          pixelChroma(a, j + w * 8),
         );
       }
       const redInk = a[j] - a[j + 1] >= 14 && a[j] - a[j + 2] >= 12;

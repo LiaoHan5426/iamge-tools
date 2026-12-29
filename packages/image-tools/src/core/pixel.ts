@@ -10,6 +10,12 @@ export function clampByte(value: number): number {
   return value | 0;
 }
 
+/** Round `value` to `digits` decimal places (defaults to 2). */
+export function roundTo(value: number, digits = 2): number {
+  const factor = Math.pow(10, digits);
+  return Math.round(value * factor) / factor;
+}
+
 /** Round `value` to 2 decimal places. */
 export function round2(value: number): number {
   return Math.round(value * 100) / 100;

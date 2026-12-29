@@ -1,3 +1,4 @@
+import { pixelChroma, pixelLuminance } from "./pixel.js";
 import { getContext2d } from "./surface.js";
 import type { CanvasSurface } from "./types.js";
 
@@ -44,8 +45,7 @@ interface Window {
   ink: number;
 }
 
-const luma = (data: Uint8ClampedArray, j: number): number =>
-  (data[j] * 77 + data[j + 1] * 150 + data[j + 2] * 29) >> 8;
+const luma = pixelLuminance;
 
 function histogramPercentile(hist: Uint32Array, total: number, ratio: number): number {
   const target = total * ratio;
@@ -226,13 +226,14 @@ export function measureDocumentPixels(
       for (let y = Math.max(r, win.y); y < Math.min(height - r, win.y + side); y += 1) {
         for (let x = Math.max(r, win.x); x < Math.min(width - r, win.x + side); x += 1) {
           const j = (y * width + x) * 4;
-          if (luma(data, j) >= darkBound) continue;
-          const chroma =
-            Math.max(data[j], data[j + 1], data[j + 2]) -
-            Math.min(data[j], data[j + 1], data[j + 2]);
-          if (chroma > 28) continue;
+          if (pixelLuminance(data, j) >= darkBound) continue;
+          if (pixelChroma(data, j) > 28) continue;
           darkPixels += 1;
-          if (ring.every(([dx, dy]) => luma(data, ((y + dy) * width + x + dx) * 4) >= cleanBound)) {
+          if (
+            ring.every(
+              ([dx, dy]) => pixelLuminance(data, ((y + dy) * width + x + dx) * 4) >= cleanBound,
+            )
+          ) {
             isolated += 1;
           }
         }

@@ -1,9 +1,10 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- DedicatedWorkerGlobalScope.postMessage does not accept targetOrigin */
-import { largestInnerRectangle } from "../geometry/math.js";
+import { sampleSurface } from "../../core/surface.js";
 import type { DiagnosticReport } from "../diagnostics.js";
+import { largestInnerRectangle } from "../geometry/math.js";
+import { directionAccepted } from "../orientation/refine.js";
 import type {
   ImageCorrectionResult,
-  OrientationPrediction,
   WorkerPayload,
   WorkerRequest,
   WorkerResponse,
@@ -11,35 +12,16 @@ import type {
 
 export const ANALYSIS_PREVIEW_MAX = 768;
 export const MAX_IMAGE_PIXELS = 16000000;
-export const ORIENTATION_CONFIDENCE_THRESHOLD = 0.6;
-export const ORIENTATION_MARGIN_THRESHOLD = 0.3;
-export const ORIENTATION_CONSISTENCY_THRESHOLD = 0.75;
 
 export interface CorrectionWorkerScope {
   addEventListener(type: "message", listener: (event: MessageEvent<WorkerRequest>) => void): void;
   postMessage(message: WorkerResponse): void;
 }
 
-export function isOrientationAccepted(prediction: OrientationPrediction): boolean {
-  return (
-    prediction.confidence >= ORIENTATION_CONFIDENCE_THRESHOLD &&
-    prediction.margin >= ORIENTATION_MARGIN_THRESHOLD &&
-    prediction.consistency >= ORIENTATION_CONSISTENCY_THRESHOLD
-  );
-}
+export { directionAccepted as isOrientationAccepted };
 
 export function createPreviewImageData(bitmap: ImageBitmap): ImageData {
-  const longest = Math.max(bitmap.width, bitmap.height);
-  const scale = longest > ANALYSIS_PREVIEW_MAX ? ANALYSIS_PREVIEW_MAX / longest : 1;
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("OffscreenCanvas 2D 不可用");
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(bitmap, 0, 0, width, height);
-  return context.getImageData(0, 0, width, height);
+  return sampleSurface(bitmap, ANALYSIS_PREVIEW_MAX, true).imageData;
 }
 
 export async function transformBitmapToBlob(
