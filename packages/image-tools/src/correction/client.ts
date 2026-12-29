@@ -1,6 +1,11 @@
 import { detectBrowserLowMemoryMode, getBrowserCapability } from "../core/capability.js";
 import { readBlobAsArrayBuffer } from "../core/surface.js";
 import { correctImageFileCompat } from "./compat.js";
+import {
+  createDiagnosticReporter,
+  type DiagnosticReport,
+  type DiagnosticReporter,
+} from "./diagnostics.js";
 import type {
   ImageCorrectionCapability,
   ImageCorrectionOptions,
@@ -23,6 +28,7 @@ interface WorkerState {
       resolve: (result: ImageCorrectionResult) => void;
       reject: (error: Error) => void;
       timer: ReturnType<typeof setTimeout>;
+      report?: DiagnosticReport;
     }
   >;
 }
@@ -65,9 +71,13 @@ function getWorker(mode: WorkerMode): WorkerState {
   const state: WorkerState = { worker, pending: new Map() };
   workers.set(mode, state);
 
-  worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
+  worker.addEventListener("message", ({ data }: MessageEvent<WorkerResponse>) => {
     const task = state.pending.get(data.requestId);
-    if (!task || data.diagnostic === true) return;
+    if (!task) return;
+    if (data.diagnostic === true) {
+      task.report?.(data.stage, data.details, data.snapshot);
+      return;
+    }
     clearTimeout(task.timer);
     state.pending.delete(data.requestId);
     if (data.ok === true) {
@@ -77,27 +87,36 @@ function getWorker(mode: WorkerMode): WorkerState {
       if (data.fatal) stopWorker(mode, state, error);
       task.reject(error);
     }
-  };
-  worker.onerror = (event) =>
-    stopWorker(mode, state, new Error(event.message || "Worker 初始化失败"));
-  worker.onmessageerror = () => stopWorker(mode, state, new Error("Worker 响应读取失败"));
+  });
+  worker.addEventListener("error", (event) =>
+    stopWorker(mode, state, new Error(event.message || "Worker 初始化失败")),
+  );
+  worker.addEventListener("messageerror", () =>
+    stopWorker(mode, state, new Error("Worker 响应读取失败")),
+  );
   return state;
 }
 
 async function webglPrediction(
   image: Blob | HTMLImageElement,
   strategy: OrientationStrategy = "fast",
+  report?: DiagnosticReport,
 ): Promise<OrientationPrediction> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       import("./orientation/webgl.js").then((module) =>
-        module.predictImageOrientationWebgl(image, strategy),
+        module.predictImageOrientationWebgl(image, strategy, report),
       ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("方向识别超时")), 30000);
       }),
     ]);
+  } catch (error) {
+    report?.("主线程方向识别失败", {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -107,6 +126,7 @@ function dispatchToWorker(
   mode: WorkerMode,
   payload: WorkerPayload,
   transfer: Transferable[] = [],
+  report?: DiagnosticReport,
 ): Promise<ImageCorrectionResult> {
   const state = getWorker(mode);
   const requestId = ++sequence;
@@ -114,7 +134,7 @@ function dispatchToWorker(
     const timer = setTimeout(() => {
       stopWorker(mode, state, new Error("Worker 图片纠偏超时"));
     }, WORKER_TIMEOUT);
-    state.pending.set(requestId, { resolve, reject, timer });
+    state.pending.set(requestId, { resolve, reject, timer, report });
     try {
       state.worker.postMessage({ requestId, payload } satisfies WorkerRequest, transfer);
     } catch (error) {
@@ -130,11 +150,13 @@ async function processInWorker(
   options: ImageCorrectionOptions,
   mode: WorkerMode,
   currentGeneration: number,
+  reporter: DiagnosticReporter | null,
 ): Promise<ImageCorrectionResult> {
   const strategy = options.orientationStrategy || "fast";
+  const report = reporter?.source(mode);
   const orientationPrediction =
     mode === "low-memory" && options.orientation !== false
-      ? await webglPrediction(file, strategy).catch(() => null)
+      ? await webglPrediction(file, strategy, report).catch(() => null)
       : null;
 
   const arrayBuffer = await readBlobAsArrayBuffer(file);
@@ -155,8 +177,11 @@ async function processInWorker(
       enhance: options.enhance,
       clean: options.clean,
       segmentation: options.segmentation,
+      diagnostics: reporter?.level,
+      diagnosticSnapshots: reporter?.snapshotSize,
     },
     [arrayBuffer],
+    report,
   );
 }
 
@@ -222,6 +247,21 @@ async function processFile(
         ? ["low-memory", "compatibility"]
         : ["compatibility"];
 
+  const reporter = createDiagnosticReporter(options.diagnostics);
+  const report = reporter?.source("client");
+  report?.("路由选择", {
+    requestedMode: mode,
+    selected,
+    routes,
+    capability: {
+      worker: capability.workerSupported,
+      simd: capability.simdSupported,
+      compatibility: capability.compatibilitySupported,
+      workerReason: capability.workerReason || null,
+    },
+    file: { type: file.type, bytes: file.size },
+  });
+
   const history =
     mode === "auto" && !capability.workerSupported && capability.workerReason
       ? [capability.workerReason]
@@ -235,19 +275,31 @@ async function processFile(
       route !== "compatibility" &&
       (!capability.workerSupported || (route === "standard" && !capability.simdSupported))
     ) {
-      history.push(capability.workerReason || "浏览器缺少 WASM SIMD");
+      const reason = capability.workerReason || "浏览器缺少 WASM SIMD";
+      history.push(reason);
+      report?.("跳过路径", { route, reason });
       continue;
     }
-    if (route === "compatibility" && !capability.compatibilitySupported) continue;
+    if (route === "compatibility" && !capability.compatibilitySupported) {
+      report?.("跳过路径", { route, reason: "浏览器缺少 Canvas 兼容能力" });
+      continue;
+    }
     try {
+      const routeReport = reporter?.source(route);
       const result =
         route === "compatibility"
-          ? await correctImageFileCompat(file, {
-              ...options,
-              predictOrientation:
-                options.orientation === false ? null : (img) => webglPrediction(img, strategy),
-            })
-          : await processInWorker(file, options, route, currentGeneration);
+          ? await correctImageFileCompat(
+              file,
+              {
+                ...options,
+                predictOrientation:
+                  options.orientation === false
+                    ? null
+                    : (img) => webglPrediction(img, strategy, routeReport),
+              },
+              reporter,
+            )
+          : await processInWorker(file, options, route, currentGeneration, reporter);
       if (currentGeneration !== generation) throw new Error("图片纠偏任务已终止");
       const combinedFallback =
         [
@@ -262,10 +314,18 @@ async function processFile(
         requestedMode: mode,
         fallbackReason: combinedFallback,
       };
+      report?.("处理完成", {
+        route,
+        corrected: result.corrected,
+        fallbackReason: combinedFallback,
+        totalMs: result.metadata.timings?.totalMs,
+      });
       return result;
     } catch (error) {
       lastError = error;
-      history.push(error instanceof Error ? error.message : String(error));
+      const reason = error instanceof Error ? error.message : String(error);
+      history.push(reason);
+      report?.("路径失败", { route, reason });
     }
   }
   throw lastError instanceof Error

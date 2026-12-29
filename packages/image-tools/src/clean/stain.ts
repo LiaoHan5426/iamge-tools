@@ -30,7 +30,7 @@ export function removeStainsAndSpecks(
 ): StainCleanOutput {
   const sensitivity = Math.max(0, Math.min(1, params.sensitivity));
   const denoise = Math.max(0, Math.min(1, params.denoise));
-  const maxStainSize = Math.max(4, Math.min(40, Math.round(params.maxStainSize)));
+  const maxStainSize = Math.max(1, Math.min(40, Math.round(params.maxStainSize)));
   if (sensitivity <= 0.001 && denoise <= 0.001) {
     return { backend: cv ? "opencv" : "js", stainsCleaned: 0 };
   }
@@ -89,6 +89,7 @@ export function removeStainsAndSpecks(
   const nx = Math.ceil(width / tileSize);
   const ny = Math.ceil(height / tileSize);
   const tilePaper = new Uint8Array(nx * ny);
+  const tileChroma = new Uint8Array(nx * ny);
   for (let ty = 0; ty < ny; ty += 1) {
     const y0 = ty * tileSize;
     const y1 = Math.min(height, y0 + tileSize);
@@ -96,13 +97,19 @@ export function removeStainsAndSpecks(
       const x0 = tx * tileSize;
       const x1 = Math.min(width, x0 + tileSize);
       const samples: number[] = [];
+      const chromas: number[] = [];
       for (let y = y0; y < y1; y += 3) {
         for (let x = x0; x < x1; x += 3) {
-          samples.push(gray[y * width + x]);
+          const idx = y * width + x;
+          const j = idx * 4;
+          samples.push(gray[idx]);
+          chromas.push(Math.max(data[j], data[j + 1], data[j + 2]) - Math.min(data[j], data[j + 1], data[j + 2]));
         }
       }
       samples.sort((a, b) => a - b);
+      chromas.sort((a, b) => a - b);
       tilePaper[ty * nx + tx] = samples.length ? samples[Math.floor(samples.length * 0.8)] : 240;
+      tileChroma[ty * nx + tx] = chromas.length ? chromas[chromas.length >> 1] : 0;
     }
   }
 
@@ -112,16 +119,17 @@ export function removeStainsAndSpecks(
     const ty = Math.floor(y / tileSize);
     for (let x = 2; x < width - 2; x += 1) {
       const idx = y * width + x;
-      const ref = tilePaper[ty * nx + Math.floor(x / tileSize)];
+      const tileIdx = ty * nx + Math.floor(x / tileSize);
+      const ref = tilePaper[tileIdx];
       if (ref < 155) continue;
       if (ref - gray[idx] < deltaThreshold) continue;
-      // Protect colored stamps / red seals / blue ink
+      // Protect colored stamps / red seals / blue ink relative to local paper tint
       const j = idx * 4;
       const r = data[j];
       const gVal = data[j + 1];
       const b = data[j + 2];
       const chroma = Math.max(r, gVal, b) - Math.min(r, gVal, b);
-      if (chroma > 28) continue;
+      if (chroma > Math.max(35, tileChroma[tileIdx] + 35)) continue;
       mask[idx] = 1;
     }
   }
@@ -181,10 +189,10 @@ export function removeStainsAndSpecks(
     const rx1 = Math.min(width - 1, x1 + pad);
     const ry0 = Math.max(0, y0 - pad);
     const ry1 = Math.min(height - 1, y1 + pad);
-    const localRef =
-      tilePaper[
-        Math.floor(((y0 + y1) >> 1) / tileSize) * nx + Math.floor(((x0 + x1) >> 1) / tileSize)
-      ];
+    const tileIdx =
+      Math.floor(((y0 + y1) >> 1) / tileSize) * nx + Math.floor(((x0 + x1) >> 1) / tileSize);
+    const localRef = tilePaper[tileIdx];
+    const localChromaLimit = Math.max(65, tileChroma[tileIdx] + 45);
     let ringTotal = 0;
     let ringClean = 0;
     let sumR = 0;
@@ -215,8 +223,36 @@ export function removeStainsAndSpecks(
     const fillG = Math.round(sumG / ringClean);
     const fillB = Math.round(sumB / ringClean);
 
+    // Dilate the accepted stain mask by 1-2px to cover anti-aliased transition edges,
+    // preventing Telea inpaint or flat fill from sampling/leaving a dark halo ring.
+    const haloRadius = Math.max(bw, bh) >= 5 ? 2 : 1;
+    const dilated = new Set<number>();
     for (let k = 0; k < tail; k += 1) {
       const idx = queue[k];
+      dilated.add(idx);
+      const cy = (idx / width) | 0;
+      const cx = idx - cy * width;
+      for (let dy = -haloRadius; dy <= haloRadius; dy += 1) {
+        const ny = cy + dy;
+        if (ny < 0 || ny >= height) continue;
+        for (let dx = -haloRadius; dx <= haloRadius; dx += 1) {
+          if (dx * dx + dy * dy > haloRadius * haloRadius + 1) continue;
+          const nx = cx + dx;
+          if (nx < 0 || nx >= width) continue;
+          const nIdx = ny * width + nx;
+          if (dilated.has(nIdx)) continue;
+          // Only protect strongly chromatic stamps/ink; warm tinted paper can have chroma ~30-45.
+          const nj = nIdx * 4;
+          const nr = data[nj];
+          const ng = data[nj + 1];
+          const nb = data[nj + 2];
+          if (Math.max(nr, ng, nb) - Math.min(nr, ng, nb) > localChromaLimit) continue;
+          dilated.add(nIdx);
+        }
+      }
+    }
+
+    for (const idx of dilated) {
       if (inpaintMask) {
         inpaintMask[idx] = 255;
         stainPixels.push(idx);

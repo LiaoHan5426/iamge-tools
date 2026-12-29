@@ -12,7 +12,8 @@ function luminance(data: Uint8ClampedArray, index: number): number {
 
 function percentile(values: number[], ratio: number): number {
   if (!values.length) return 255;
-  const sorted = [...values].sort((left, right) => left - right);
+  const sorted = [...values];
+  sorted.sort((left, right) => left - right);
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * ratio))];
 }
 
@@ -104,7 +105,8 @@ export function analyzeSkewLowMemory(
   }
   candidates.sort((left, right) => right.score - left.score);
   const best = candidates[0];
-  const baselineScores = candidates.map((item) => item.score).sort((left, right) => left - right);
+  const baselineScores = candidates.map((item) => item.score);
+  baselineScores.sort((left, right) => left - right);
   const baseline = baselineScores[Math.floor(baselineScores.length / 2)] || best.score;
   const contrast = best.score ? Math.max(0, (best.score - baseline) / best.score) : 0;
   const confidence = Math.min(1, contrast / 0.32);

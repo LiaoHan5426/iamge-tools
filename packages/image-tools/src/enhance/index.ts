@@ -7,12 +7,21 @@ import {
   getImageDimensions,
   releaseSurface,
 } from "../core/surface.js";
+import { measureDocumentImage } from "../core/image-stats.js";
 import { nowMs, type CanvasSurface } from "../core/types.js";
+import { resolveEnhanceParams } from "./auto.js";
 import { applyContrast } from "./contrast.js";
 import { applySharpen } from "./sharpen.js";
-import type { EnhanceOptions, EnhanceResult } from "./types.js";
+import type { EnhanceOptions, EnhanceResult, ResolvedEnhanceParams } from "./types.js";
 
-export type { EnhanceMetadata, EnhanceOptions, EnhanceResult } from "./types.js";
+export type {
+  EnhanceMetadata,
+  EnhanceOptions,
+  EnhanceParams,
+  EnhanceResult,
+  ResolvedEnhanceParams,
+} from "./types.js";
+export { ENHANCE_DEFAULTS, estimateEnhanceParams, resolveEnhanceParams } from "./auto.js";
 export { applyContrast } from "./contrast.js";
 export { applySharpen } from "./sharpen.js";
 
@@ -20,11 +29,13 @@ export interface EnhanceSurfaceOutput {
   backend: "opencv" | "js";
   sharpenApplied: boolean;
   contrastApplied: boolean;
+  params: ResolvedEnhanceParams;
   elapsedMs: number;
 }
 
 /**
  * In-place clarity enhancement on an existing CanvasSurface (zero re-encoding in pipelines).
+ * Parameters the caller omits are estimated from this surface, so run it after cleaning.
  */
 export function applyEnhanceToSurface(
   surface: CanvasSurface,
@@ -32,20 +43,21 @@ export function applyEnhanceToSurface(
   cv?: OpenCv | null,
 ): EnhanceSurfaceOutput {
   const started = nowMs();
-  const sharpenAmount = options.sharpen ?? 0.65;
-  const radius = options.radius ?? 1.5;
-  const threshold = options.threshold ?? 4;
-  const contrastStrength = options.contrast ?? 0.35;
-  const clahe = options.clahe ?? true;
+  const resolved = resolveEnhanceParams(options, () => measureDocumentImage(surface));
+  const p = resolved.params;
 
   let backend: "opencv" | "js" = cv ? "opencv" : "js";
-  const contrastApplied = contrastStrength > 0.001;
+  const contrastApplied = p.contrast > 0.001;
   if (contrastApplied) {
-    backend = applyContrast(surface, { strength: contrastStrength, clahe }, cv);
+    backend = applyContrast(surface, { strength: p.contrast, clahe: p.clahe }, cv);
   }
-  const sharpenApplied = sharpenAmount > 0.001;
+  const sharpenApplied = p.sharpen > 0.001;
   if (sharpenApplied) {
-    const sharpenBackend = applySharpen(surface, { amount: sharpenAmount, radius, threshold }, cv);
+    const sharpenBackend = applySharpen(
+      surface,
+      { amount: p.sharpen, radius: p.radius, threshold: p.threshold },
+      cv,
+    );
     if (sharpenBackend === "js") backend = "js";
   }
 
@@ -53,6 +65,7 @@ export function applyEnhanceToSurface(
     backend,
     sharpenApplied,
     contrastApplied,
+    params: resolved,
     elapsedMs: Math.round(nowMs() - started),
   };
 }
@@ -88,6 +101,7 @@ export async function enhanceImageFile(
         backend: out.backend,
         sharpenApplied: out.sharpenApplied,
         contrastApplied: out.contrastApplied,
+        params: out.params,
         timings: {
           decodeMs,
           enhanceMs: out.elapsedMs,

@@ -31,6 +31,7 @@ function processImageFileCompat(
     tools: correctionDisabled ? undefined : corr?.tools,
     clean: options.clean || false,
     enhance: options.enhance || false,
+    diagnostics: options.diagnostics,
   });
 }
 

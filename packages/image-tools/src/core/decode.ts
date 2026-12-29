@@ -49,24 +49,25 @@ export function decodeHtmlImage(file: Blob): Promise<HTMLImageElement> {
         return;
       }
       const reader = new scope.FileReader();
-      image.onerror = fail;
-      reader.onload = () => {
+      image.removeEventListener("error", readViaFileReader);
+      image.addEventListener("error", fail);
+      reader.addEventListener("load", () => {
         image.src = String(reader.result || "");
-      };
-      reader.onerror = fail;
-      reader.onabort = fail;
+      });
+      reader.addEventListener("error", fail);
+      reader.addEventListener("abort", fail);
       reader.readAsDataURL(file);
     };
 
-    image.onload = () => {
+    image.addEventListener("load", () => {
       release();
       resolve(image);
-    };
+    });
 
     if (urlApi && typeof urlApi.createObjectURL === "function") {
       try {
         objectUrl = urlApi.createObjectURL(file);
-        image.onerror = readViaFileReader;
+        image.addEventListener("error", readViaFileReader);
         image.src = objectUrl;
       } catch {
         readViaFileReader();

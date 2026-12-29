@@ -1,6 +1,6 @@
 import type { CV as OpenCv } from "@techstark/opencv-js";
 import { applyCleanToSurface } from "../clean/index.js";
-import type { CleanOptions } from "../clean/types.js";
+import type { CleanOptions, ResolvedCleanParams } from "../clean/types.js";
 import {
   canvasToBlob,
   createSurface,
@@ -11,9 +11,10 @@ import {
 } from "../core/surface.js";
 import { nowMs, type CanvasSurface, type ImageSource, type StageTimings } from "../core/types.js";
 import { applyEnhanceToSurface } from "../enhance/index.js";
-import type { EnhanceOptions } from "../enhance/types.js";
+import type { EnhanceOptions, ResolvedEnhanceParams } from "../enhance/types.js";
 import { cropBounds } from "./crop/bounds.js";
 import { cleanThinEdges, paintFramePadding } from "./crop/edge-cleanup.js";
+import { captureSnapshot, summarizeScan, type DiagnosticSink } from "./diagnostics.js";
 import { detectDocumentContourQuadsOpenCv, type DetectedPaperQuad } from "./geometry/contour.js";
 import { isValidQuad } from "./geometry/math.js";
 import { scanDocument } from "./geometry/scanner.js";
@@ -36,11 +37,12 @@ export interface DocumentProcessOptions {
   crop?: boolean;
   mimeType?: string;
   tools?: ImageCorrectionTools;
-  enhance?: EnhanceOptions | false;
-  clean?: CleanOptions | false;
+  enhance?: EnhanceOptions | boolean;
+  clean?: CleanOptions | boolean;
   cv?: OpenCv | null;
   /** Optional external normalized [0..1] paper quads (e.g. from ONNX segmentation). */
   extraPaperQuads?: readonly DetectedPaperQuad[];
+  diagnostics?: DiagnosticSink;
 }
 
 interface ScanPlan {
@@ -56,6 +58,18 @@ export async function processDocumentSurface(
   const started = nowMs();
   const { width: originalWidth, height: originalHeight } = getImageDimensions(image);
   const tools = options.tools || {};
+  const report = options.diagnostics?.report;
+  const snapshotSize = options.diagnostics?.snapshotSize || 0;
+  const reportStep = (
+    stage: string,
+    details: Record<string, unknown>,
+    target: CanvasSurface,
+    outline?: Point2D[],
+  ) => {
+    if (!report) return;
+    const snapshot = snapshotSize ? captureSnapshot(target, snapshotSize, outline) : undefined;
+    report(stage, { ...details, size: [target.width, target.height] }, snapshot);
+  };
   let limit = Number(tools.limit) || 0;
   let padding = Number(tools.padding);
   let maxPixels = options.maxPixels || 16000000;
@@ -92,6 +106,7 @@ export async function processDocumentSurface(
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(image, 0, 0, w, h);
     let resized = w !== originalWidth || h !== originalHeight;
+    reportStep("工作分辨率", { originalSize: [originalWidth, originalHeight], resized }, source);
 
     // Step 1: Document boundary & structural line scan
     const scanStart = nowMs();
@@ -123,6 +138,11 @@ export async function processDocumentSurface(
       }
       const scanned = await scanDocument(source, options.deskew !== false, contourQuads);
       plan = { points: scanned.points, diagnostic: scanned.diagnostic };
+      report?.("文档几何扫描", {
+        workingSize: [w, h],
+        externalQuads: contourQuads.map((quad) => quad.name),
+        ...summarizeScan(scanned.diagnostic, Boolean(options.diagnostics?.verbose)),
+      });
     }
     const scanMs = Math.round(nowMs() - scanStart);
 
@@ -130,10 +150,24 @@ export async function processDocumentSurface(
       plan &&
       (plan.manual || (plan.diagnostic && plan.diagnostic.ranked[0] !== plan.diagnostic.best)),
     );
-    let legacyDeskew =
-      !changed && options.deskew !== false ? Number(options.fallbackDeskew) || 0 : 0;
-    if (legacyDeskew && !improvesAlignment(source, legacyDeskew)) legacyDeskew = 0;
+    const fallbackDeskew = Number(options.fallbackDeskew) || 0;
+    let legacyDeskew = !changed && options.deskew !== false ? fallbackDeskew : 0;
+    const legacyRejected = Boolean(legacyDeskew && !improvesAlignment(source, legacyDeskew));
+    if (legacyRejected) legacyDeskew = 0;
     angle -= legacyDeskew;
+    reportStep(
+      "几何方案",
+      {
+        plan: plan ? (plan.manual ? "手动四角" : plan.diagnostic?.best.name) : null,
+        perspective: changed,
+        fallbackDeskew,
+        legacyDeskew,
+        legacyRejected,
+        rotation: angle,
+      },
+      source,
+      changed && plan ? plan.points : undefined,
+    );
 
     // Step 2: Perspective render (OpenCV 5.0 WASM fast path or optimized TS fallback)
     let paperPaddingPixels = 0;
@@ -158,6 +192,7 @@ export async function processDocumentSurface(
       surfaces.push(rendered.surface);
       releaseSurface(source);
       surface = rendered.surface;
+      reportStep("透视渲染", { backend: renderBackend, paperPaddingPixels }, surface);
 
       // Two-stage hybrid polish: when a neural segmentation quad extracted the document from
       // a desk/bed background, measure any residual text/table skew with sub-pixel OpenCV lines
@@ -190,6 +225,7 @@ export async function processDocumentSurface(
             improvesAlignment(surface, postSkew.angle)
           ) {
             angle -= postSkew.angle;
+            report?.("分割后残余纠斜", { angle: postSkew.angle, confidence: postSkew.confidence });
           }
         } catch {
           // Keep perspective warp output untouched if post-deskew probe fails.
@@ -220,11 +256,14 @@ export async function processDocumentSurface(
       resized = resized || rw !== rotatedWidth || rh !== rotatedHeight;
       releaseSurface(surface);
       surface = rotated;
+      reportStep("旋转", { angle }, surface);
     }
 
     // Step 4: Automatic crop & edge cleanup
     const cropStart = nowMs();
     let crop = options.crop === false ? null : cropBounds(surface, padding) || null;
+    const cropCandidate = crop ? crop.kind : null;
+    const preCropSize = [surface.width, surface.height];
     let cropRectangle: number[] | null = null;
     let cropSource: CanvasSurface | null = null;
 
@@ -271,23 +310,67 @@ export async function processDocumentSurface(
             }
           });
     const cropMs = Math.round(nowMs() - cropStart);
-
-    // Step 5: Optional in-memory stain/background cleaning (before sharpening!)
-    let cleanApplied = false;
-    let cleanMs = 0;
-    if (options.clean && typeof options.clean === "object") {
-      const cleanOut = applyCleanToSurface(surface, options.clean, options.cv);
-      cleanApplied = cleanOut.backgroundNormalized || cleanOut.stainsCleaned > 0;
-      cleanMs = cleanOut.elapsedMs;
+    if (options.crop !== false) {
+      reportStep(
+        "自动裁剪",
+        {
+          candidate: cropCandidate,
+          applied: Boolean(crop),
+          rectangle: cropRectangle,
+          preCropSize,
+          framePaddingRuns: crop && crop.framePadding ? crop.framePadding.length : 0,
+          thinEdgePixels,
+        },
+        surface,
+      );
     }
 
-    // Step 6: Optional in-memory clarity enhancement
+    // Step 5: Stain/background cleaning measures the cropped page only, and must precede
+    // sharpening so specks and shadow borders are not amplified first.
+    let cleanApplied = false;
+    let cleanMs = 0;
+    let cleanParams: ResolvedCleanParams | undefined;
+    let stainsCleaned: number | undefined;
+    const cleanOptions = options.clean === true ? {} : options.clean || null;
+    if (cleanOptions) {
+      const cleanOut = applyCleanToSurface(surface, cleanOptions, options.cv);
+      cleanApplied = cleanOut.backgroundNormalized || cleanOut.stainsCleaned > 0;
+      cleanMs = cleanOut.elapsedMs;
+      cleanParams = cleanOut.params;
+      stainsCleaned = cleanOut.stainsCleaned;
+      reportStep(
+        "底色清理",
+        {
+          ...cleanOut.params,
+          backgroundNormalized: cleanOut.backgroundNormalized,
+          stainsCleaned: cleanOut.stainsCleaned,
+          backend: cleanOut.backend,
+        },
+        surface,
+      );
+    }
+
+    // Step 6: Enhancement re-measures the cleaned page, so its contrast and sharpening
+    // account for what cleaning already did.
     let enhanceApplied = false;
     let enhanceMs = 0;
-    if (options.enhance && typeof options.enhance === "object") {
-      const enhanceOut = applyEnhanceToSurface(surface, options.enhance, options.cv);
+    let enhanceParams: ResolvedEnhanceParams | undefined;
+    const enhanceOptions = options.enhance === true ? {} : options.enhance || null;
+    if (enhanceOptions) {
+      const enhanceOut = applyEnhanceToSurface(surface, enhanceOptions, options.cv);
       enhanceApplied = enhanceOut.sharpenApplied || enhanceOut.contrastApplied;
       enhanceMs = enhanceOut.elapsedMs;
+      enhanceParams = enhanceOut.params;
+      reportStep(
+        "清晰度增强",
+        {
+          ...enhanceOut.params,
+          contrastApplied: enhanceOut.contrastApplied,
+          sharpenApplied: enhanceOut.sharpenApplied,
+          backend: enhanceOut.backend,
+        },
+        surface,
+      );
     }
 
     const corrected = Boolean(
@@ -326,6 +409,8 @@ export async function processDocumentSurface(
       cropRectangle,
       cleanApplied,
       enhanceApplied,
+      ...(cleanParams ? { cleanParams, stainsCleaned } : {}),
+      ...(enhanceParams ? { enhanceParams } : {}),
       timings,
     };
 

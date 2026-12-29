@@ -171,12 +171,14 @@ export function darkFrameBounds(
     }
 
     if (hits.length < samples * 0.44) continue;
-    let sorted = hits.map((hit) => hit.z).sort((a, b) => a - b);
+    let sorted = hits.map((hit) => hit.z);
+    sorted.sort((a, b) => a - b);
     const median = sorted[sorted.length >> 1];
     const tolerance = Math.max(5, D * 0.065);
     hits = hits.filter((hit) => Math.abs(hit.z - median) <= tolerance);
     if (hits.length < samples * 0.44 || hits[hits.length - 1].t - hits[0].t < L * 0.43) continue;
-    sorted = hits.map((hit) => hit.z).sort((a, b) => a - b);
+    sorted = hits.map((hit) => hit.z);
+    sorted.sort((a, b) => a - b);
     const cut = sorted[Math.floor((sorted.length - 1) * 0.91)] + 1;
     if (cut < 3) continue;
     const strong = hits.filter((hit) => hit.broad).length >= hits.length * 0.53;
@@ -199,7 +201,8 @@ export function darkFrameBounds(
     const lo = box[vertical ? 1 : 0];
     const hi = box[vertical ? 3 : 2];
     let neighbor = 0;
-    const depths = frame.hits.map((hit) => hit.z).sort((a, b) => a - b);
+    const depths = frame.hits.map((hit) => hit.z);
+    depths.sort((a, b) => a - b);
     const outerDepth = depths[Math.floor((depths.length - 1) * 0.12)];
     const inset = Math.min(
       Math.floor(D * 0.23),

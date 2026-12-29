@@ -2,14 +2,15 @@ import cvModule from "@techstark/opencv-js";
 import * as ort from "onnxruntime-web/wasm";
 import { decodeImageBitmapRaw } from "../../core/decode.js";
 import { initializeOpenCvModule } from "../../core/opencv.js";
-import { assetUrl, configureOrtWasmPaths } from "../../core/ort.js";
+import { assetUrl, configureOrtWasmPaths, ORT_LOG_SEVERITY_ERROR } from "../../core/ort.js";
 import { nowMs } from "../../core/types.js";
+import type { DiagnosticReport } from "../diagnostics.js";
 import { largestInnerRectangle, shouldCorrectSkew } from "../geometry/math.js";
 import { createEnhancedAnalysisPreview, inspectPreviewQuality } from "../geometry/preprocess.js";
 import { DEFAULT_SEGMENTATION_MODEL, segmentDocumentQuadOnnx } from "../geometry/segment-onnx.js";
 import { analyzeSkewLowMemory, analyzeSkewOpenCv, rotateBoundOpenCv } from "../geometry/skew.js";
 import { predictOrientationWasm } from "../orientation/predict.js";
-import { directionAccepted, refineDirection } from "../orientation/refine.js";
+import { directionAccepted, resolveDirection } from "../orientation/refine.js";
 import { processDocumentSurface } from "../processor.js";
 
 import type { CV as OpenCv, Mat } from "@techstark/opencv-js";
@@ -22,8 +23,6 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../types.js";
-
-export type WorkerReport = (stage: string, details: Record<string, unknown>) => void;
 
 interface StandardWorkerScope {
   onmessage: (event: MessageEvent<WorkerRequest>) => void;
@@ -65,6 +64,7 @@ function segmentationSession(
     return ort.InferenceSession.create(options.modelUrl, {
       executionProviders: ["wasm"],
       graphOptimizationLevel: "all",
+      logSeverityLevel: ORT_LOG_SEVERITY_ERROR,
     });
   })();
   created.catch(() => segmentationSessions.delete(options.modelUrl));
@@ -97,6 +97,7 @@ function orientationSession(): Promise<ort.InferenceSession> {
       return ort.InferenceSession.create(assetUrl(import.meta.url, "models/inference.onnx"), {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",
+        logSeverityLevel: ORT_LOG_SEVERITY_ERROR,
       });
     })(),
     "方向模型",
@@ -172,7 +173,7 @@ async function transformBitmapToBlob(
 
 async function correctImage(
   payload: WorkerPayload,
-  report: WorkerReport,
+  report: DiagnosticReport,
 ): Promise<ImageCorrectionResult> {
   const started = nowMs();
   const lowMemoryMode = Boolean(payload.lowMemoryMode);
@@ -227,6 +228,7 @@ async function correctImage(
     // Decoupled analysis preprocessing (never touches main bitmap):
     // When skew evidence is weak on low-contrast or unevenly shadowed images, retry on a
     // lighting-normalized + mild-CLAHE preview copy with adaptive Canny thresholds.
+    let enhancedSkewRetry: "skipped" | "rejected" | "adopted" = "skipped";
     if (
       cv &&
       "cols" in preview &&
@@ -244,6 +246,7 @@ async function correctImage(
             enhancedAnalysis.lineCount >= 8 &&
             (enhancedAnalysis.confidence > analysis.confidence + 0.04 ||
               (analysis.lineCount < 8 && enhancedAnalysis.confidence >= 0.65));
+          enhancedSkewRetry = enhancedBetter ? "adopted" : "rejected";
           if (enhancedBetter) analysis = enhancedAnalysis;
         }
       }
@@ -270,15 +273,16 @@ async function correctImage(
       session && payload.orientation !== false
         ? await predictOrientationWasm(ort, cv, session, orientationInput, strategy)
         : { orientation: 0, confidence: 0, margin: 0, consistency: 0 };
+    if (session && payload.orientation !== false) {
+      report("整页方向预测", {
+        input: largeAngleVerified ? "大角度预对齐预览" : "预览图",
+        prediction,
+      });
+    }
 
-    // 1. Prefer high-resolution RGB local text-crop refinement first when full-page prediction is uncertain.
-    if (
-      session &&
-      payload.orientation !== false &&
-      !largeAngleVerified &&
-      !directionAccepted(prediction)
-    ) {
-      prediction = await refineDirection(
+    // 1. Unless the full-page vote is saturated, let high-resolution text tiles decide.
+    if (session && payload.orientation !== false && !largeAngleVerified) {
+      prediction = await resolveDirection(
         bitmap,
         (surface) => {
           const canvas = surface as OffscreenCanvas;
@@ -293,7 +297,13 @@ async function correctImage(
           );
         },
         prediction,
-      ).catch(() => prediction);
+        report,
+      ).catch((error) => {
+        report("方向复核失败，沿用整页结果", {
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        return prediction;
+      });
     }
 
     // 2. Only if BOTH full-page and high-res local refinement still fail acceptance, retry on
@@ -320,9 +330,10 @@ async function correctImage(
               enhancedForOri,
               "accurate",
             );
-            if (directionAccepted(altPred) && altPred.confidence > prediction.confidence + 0.08) {
-              prediction = altPred;
-            }
+            const adopted =
+              directionAccepted(altPred) && altPred.confidence > prediction.confidence + 0.08;
+            report("低光照方向重试", { prediction: altPred, adopted });
+            if (adopted) prediction = altPred;
           } catch {
             // Keep original prediction on fallback failure.
           } finally {
@@ -372,6 +383,8 @@ async function correctImage(
 
     report("纠偏决策", {
       analysis,
+      enhancedSkewRetry,
+      verification,
       prediction,
       orientationAccepted,
       orientationApplied,
@@ -392,6 +405,13 @@ async function correctImage(
         clean: payload.clean,
         cv,
         extraPaperQuads,
+        diagnostics: payload.diagnostics
+          ? {
+              report,
+              verbose: payload.diagnostics === "verbose",
+              snapshotSize: payload.diagnosticSnapshots || 0,
+            }
+          : undefined,
         fallbackDeskew: deskewApplied && !largeAngleVerified ? analysis.angle : 0,
         rotation:
           (orientationApplied ? prediction.orientation : 0) +
@@ -522,9 +542,18 @@ async function correctImage(
 
 worker.onmessage = async ({ data }) => {
   try {
-    const result = await correctImage(data.payload, (stage, details) => {
-      worker.postMessage({ requestId: data.requestId, diagnostic: true, stage, details });
-    });
+    const report: DiagnosticReport = data.payload.diagnostics
+      ? (stage, details, snapshot) => {
+          worker.postMessage({
+            requestId: data.requestId,
+            diagnostic: true,
+            stage,
+            details,
+            snapshot,
+          });
+        }
+      : () => undefined;
+    const result = await correctImage(data.payload, report);
     worker.postMessage({ requestId: data.requestId, ok: true, result });
   } catch (error) {
     const err = error as Error & { imageCorrectionFatal?: boolean };

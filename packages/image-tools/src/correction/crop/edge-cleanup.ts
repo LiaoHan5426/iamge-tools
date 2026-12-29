@@ -94,11 +94,18 @@ export function paintFramePadding(
       const color = colors[along];
       if (!limit || !color) continue;
       const paper = (color[0] * 77 + color[1] * 150 + color[2] * 29) >> 8;
-      const threshold = Math.min(128, Math.max(100, paper - 30));
+      const threshold = Math.min(175, Math.max(95, paper - 25));
       if (gray(index(0, along)) >= threshold) continue;
       let stop = 0;
       while (stop < limit && gray(index(stop, along)) < threshold) stop += 1;
-      if (stop === limit || stop + 4 >= band) continue;
+      if (stop + 4 >= band) continue;
+      if (stop === limit) {
+        let extra = 0;
+        while (extra < 4 && stop + extra < band - 4 && gray(index(stop + extra, along)) < threshold) {
+          extra += 1;
+        }
+        stop += extra;
+      }
       let light = 0;
       for (let k = 0; k < 4; k += 1) {
         if (gray(index(stop + k, along)) >= threshold) light += 1;
@@ -168,6 +175,12 @@ function cleanThinEdgeBand(
         while (depth < maxDepth && gray(index(depth, t)) < 92) depth += 1;
         if (depth === maxDepth || depth === darkStart || (darkStart && depth - darkStart < 3)) {
           continue;
+        }
+        // Step past up to 2px of anti-aliased transition so no dark hairline remains.
+        let aa = 0;
+        while (aa < 2 && depth < maxDepth && gray(index(depth, t)) < 145) {
+          depth += 1;
+          aa += 1;
         }
         prefixes[t] = darkStart;
         let paper = 0;
@@ -271,8 +284,9 @@ function cleanThinEdgeBand(
           const depth = depths[t];
           const threshold = thresholds[t];
           const colors: number[] = [];
+          const dzStart = depth >= 4 ? 3 : 1;
           for (let dt = -2; dt <= 2; dt += 1) {
-            for (let dz = 1; dz <= 10; dz += 1) {
+            for (let dz = dzStart; dz <= dzStart + 9; dz += 1) {
               const i = index(
                 Math.min(band - 1, depth + dz),
                 Math.max(0, Math.min(length - 1, t + dt)),
@@ -282,12 +296,27 @@ function cleanThinEdgeBand(
           }
           if (colors.length < 10) continue;
           colors.sort((a, b) => gray(a) - gray(b));
-          const source = colors[colors.length >> 1];
+          // Use trimmed mean of clean paper samples to avoid single-pixel noise streaks.
+          const lo = Math.floor(colors.length * 0.25);
+          const hi = Math.max(lo + 1, Math.ceil(colors.length * 0.75));
+          let sr = 0;
+          let sg = 0;
+          let sb = 0;
+          for (let k = lo; k < hi; k += 1) {
+            const ci = colors[k];
+            sr += pixels[ci];
+            sg += pixels[ci + 1];
+            sb += pixels[ci + 2];
+          }
+          const span = hi - lo;
+          const fillR = Math.round(sr / span);
+          const fillG = Math.round(sg / span);
+          const fillB = Math.round(sb / span);
           for (let z = 0; z < depth; z += 1) {
             const i = index(z, t);
-            pixels[i] = pixels[source];
-            pixels[i + 1] = pixels[source + 1];
-            pixels[i + 2] = pixels[source + 2];
+            pixels[i] = fillR;
+            pixels[i + 1] = fillG;
+            pixels[i + 2] = fillB;
             count += 1;
           }
         }
@@ -295,7 +324,7 @@ function cleanThinEdgeBand(
       start = end;
     }
 
-    if (deep && (plannedTotal > length * maxDepth * 0.45 || count !== plannedTotal)) {
+    if (deep && (plannedTotal > length * maxDepth * 0.45 || count < plannedTotal * 0.85)) {
       count = 0;
     }
     if (count) {
@@ -321,7 +350,7 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
   if (short < 96) return 0;
 
   const context = getContext2d(surface, true);
-  const maxDepth = Math.min(96, Math.round(short * 0.085));
+  const maxDepth = Math.min(160, Math.round(short * 0.16));
   const band = Math.min(short, maxDepth + 16);
   let painted = 0;
   let notified = false;
@@ -353,11 +382,11 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
 
     for (let t = 0; t < length; t += 1) {
       let z = 0;
-      // Allow up to 3px of anti-aliased edge transition before hitting the dark wedge
+      // Allow up to 6px of anti-aliased / padded edge transition before hitting the dark wedge
       let hitDark = false;
-      while (z <= 3 && z < maxDepth) {
+      while (z <= 6 && z < maxDepth) {
         const idx = index(z, t);
-        if (gray(idx) < 105 && chroma(idx) < 30) {
+        if (gray(idx) < 135 && chroma(idx) < 34) {
           hitDark = true;
           break;
         }
@@ -368,29 +397,29 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
       const edgeGray = gray(index(z, t));
       while (z < maxDepth) {
         const idx = index(z, t);
-        if (gray(idx) >= 132 || chroma(idx) >= 34) break;
+        if (gray(idx) >= 145 || chroma(idx) >= 38) break;
         z += 1;
       }
-      if (z < 3 || z >= maxDepth) continue;
+      if (z < 1 || z >= maxDepth) continue;
 
-      // Verify clean bright paper directly behind the dark wedge
+      // Verify clean paper directly behind the dark wedge (works on shadowed/grayish paper too)
       const refGrays: number[] = [];
       for (let k = 2; k <= 12 && z + k < band; k += 1) {
         const idx = index(z + k, t);
         const gv = gray(idx);
-        if (gv >= 150 && chroma(idx) < 36) refGrays.push(gv);
+        if (gv >= 115 && chroma(idx) < 42) refGrays.push(gv);
       }
       if (refGrays.length < 7) continue;
       refGrays.sort((a, b) => a - b);
       const refMed = refGrays[refGrays.length >> 1];
-      if (refMed < 162 || refMed - edgeGray < 55) continue;
+      if (refMed < 120 || refMed - edgeGray < 42) continue;
 
       depths[t] = Math.min(band - 2, z + 1);
     }
 
     let count = 0;
     const minRun = Math.max(8, Math.round(length * 0.012));
-    const minDeepNotchRun = Math.max(4, Math.round(length * 0.005));
+    const minDeepNotchRun = Math.max(2, Math.round(length * 0.0025));
     for (let start = 0; start < length;) {
       if (!depths[start]) {
         start += 1;
@@ -398,14 +427,18 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
       }
       let end = start + 1;
       let maxD = depths[start];
-      while (end < length && depths[end] && Math.abs(depths[end] - depths[end - 1]) <= 12) {
+      while (end < length && depths[end] && Math.abs(depths[end] - depths[end - 1]) <= 28) {
         if (depths[end] > maxD) maxD = depths[end];
         end += 1;
       }
       const runLen = end - start;
-      // Require genuine wedge depth (>= 4px) so crisp 1-2px printed border rules are preserved;
-      // allow shorter runs for deep black scanner notches/corners (maxD >= 8).
-      if ((runLen >= minRun && maxD >= 4) || (runLen >= minDeepNotchRun && maxD >= 8)) {
+      // Require genuine wedge depth (>= 4px) for general runs, allow shorter runs for deep notches
+      // (maxD >= 8) or crisp high-contrast dark slivers right on the border (runLen >= 4, maxD >= 2).
+      if (
+        (runLen >= minRun && maxD >= 4) ||
+        (runLen >= minDeepNotchRun && maxD >= 8) ||
+        (runLen >= 4 && maxD >= 2)
+      ) {
         for (let t = start; t < end; t += 1) {
           const depth = depths[t];
           const samples: number[] = [];
@@ -414,17 +447,31 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
             for (let dz = 3; dz <= 12; dz += 2) {
               const zz = Math.min(band - 1, depth + dz);
               const idx = index(zz, tt);
-              if (gray(idx) >= 150 && chroma(idx) < 38) samples.push(idx);
+              if (gray(idx) >= 115 && chroma(idx) < 42) samples.push(idx);
             }
           }
           if (samples.length < 6) continue;
           samples.sort((a, b) => gray(a) - gray(b));
-          const src = samples[samples.length >> 1];
+          const lo = Math.floor(samples.length * 0.25);
+          const hi = Math.max(lo + 1, Math.ceil(samples.length * 0.75));
+          let sr = 0;
+          let sg = 0;
+          let sb = 0;
+          for (let k = lo; k < hi; k += 1) {
+            const si = samples[k];
+            sr += pixels[si];
+            sg += pixels[si + 1];
+            sb += pixels[si + 2];
+          }
+          const span = hi - lo;
+          const fillR = Math.round(sr / span);
+          const fillG = Math.round(sg / span);
+          const fillB = Math.round(sb / span);
           for (let z = 0; z < depth; z += 1) {
             const idx = index(z, t);
-            pixels[idx] = pixels[src];
-            pixels[idx + 1] = pixels[src + 1];
-            pixels[idx + 2] = pixels[src + 2];
+            pixels[idx] = fillR;
+            pixels[idx + 1] = fillG;
+            pixels[idx + 2] = fillB;
             count += 1;
           }
         }
@@ -438,6 +485,101 @@ function cleanDarkBorderWedges(surface: CanvasSurface, onChange: () => void): nu
         notified = true;
       }
       context.putImageData(raster, x, y);
+      painted += count;
+    }
+  }
+  return painted;
+}
+
+/**
+ * Clean thin diagonal corner seams/creases in the outer corners (e.g. from torn or
+ * folded paper corners) when the corner is otherwise clean bright paper.
+ */
+function cleanCornerSeams(surface: CanvasSurface, onChange: () => void): number {
+  const width = surface.width;
+  const height = surface.height;
+  const short = Math.min(width, height);
+  if (short < 160) return 0;
+
+  const size = Math.min(64, Math.round(short * 0.08));
+  const context = getContext2d(surface, true);
+  let painted = 0;
+  let notified = false;
+
+  for (let corner = 0; corner < 4; corner += 1) {
+    const right = corner === 1 || corner === 3;
+    const bottom = corner >= 2;
+    const sx = right ? width - size : 0;
+    const sy = bottom ? height - size : 0;
+    const raster = context.getImageData(sx, sy, size, size);
+    const pixels = raster.data;
+
+    const grays: number[] = [];
+    let darkCount = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const gv = (pixels[i] * 77 + pixels[i + 1] * 150 + pixels[i + 2] * 29) >> 8;
+      grays.push(gv);
+      if (gv < 195) darkCount += 1;
+    }
+    // Only clean sparse corner seams (< 12% dark pixels), never real text blocks.
+    if (darkCount === 0 || darkCount > size * size * 0.12) continue;
+
+    const sorted = grays.slice().sort((a, b) => a - b);
+    const paperRef = sorted[Math.floor(sorted.length * 0.75)];
+    if (paperRef < 185) continue;
+
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let paperCount = 0;
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const idx = (y * size + x) * 4;
+        const gv = grays[y * size + x];
+        const chroma =
+          Math.max(pixels[idx], pixels[idx + 1], pixels[idx + 2]) -
+          Math.min(pixels[idx], pixels[idx + 1], pixels[idx + 2]);
+        if (gv >= paperRef - 12 && chroma < 32) {
+          sumR += pixels[idx];
+          sumG += pixels[idx + 1];
+          sumB += pixels[idx + 2];
+          paperCount += 1;
+        }
+      }
+    }
+    if (paperCount < size * size * 0.65) continue;
+    const fillR = Math.round(sumR / paperCount);
+    const fillG = Math.round(sumG / paperCount);
+    const fillB = Math.round(sumB / paperCount);
+
+    let count = 0;
+    const threshold = paperRef - 12;
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const dx = right ? size - 1 - x : x;
+        const dy = bottom ? size - 1 - y : y;
+        // Restrict to the outer corner triangle (dx + dy <= size)
+        if (dx + dy > size) continue;
+        const pIdx = y * size + x;
+        if (grays[pIdx] >= threshold) continue;
+        const idx = pIdx * 4;
+        const chroma =
+          Math.max(pixels[idx], pixels[idx + 1], pixels[idx + 2]) -
+          Math.min(pixels[idx], pixels[idx + 1], pixels[idx + 2]);
+        if (chroma > 35) continue;
+        pixels[idx] = fillR;
+        pixels[idx + 1] = fillG;
+        pixels[idx + 2] = fillB;
+        count += 1;
+      }
+    }
+
+    if (count) {
+      if (!notified) {
+        onChange();
+        notified = true;
+      }
+      context.putImageData(raster, sx, sy);
       painted += count;
     }
   }
@@ -458,10 +600,17 @@ export function cleanThinEdges(surface: CanvasSurface, onChange?: () => void): n
   return (
     cleanThinEdgeBand(surface, notify, deep, 160, 64, false, true) +
     cleanThinEdgeBand(surface, notify, Math.min(240, Math.round(short * 0.17)), 195, 50, true) +
-    cleanThinEdgeBand(surface, notify, small, 76, 70) +
-    cleanThinEdgeBand(surface, notify, large, 68, 65) +
-    cleanDarkBorderWedges(surface, notify)
+    cleanThinEdgeBand(surface, notify, small, 105, 70) +
+    cleanThinEdgeBand(surface, notify, large, 95, 65) +
+    cleanDarkBorderWedges(surface, notify) +
+    cleanCornerSeams(surface, notify)
   );
+}
+
+/** Sorts `values` in place and returns its upper median. */
+function median(values: number[]): number {
+  values.sort((a, b) => a - b);
+  return values[values.length >> 1];
 }
 
 export function paperEdgeColors(
@@ -471,11 +620,6 @@ export function paperEdgeColors(
 ): PaperColorSampler {
   const step = 16;
   const offsets = [3, 7, 13];
-
-  const median = (values: number[]): number => {
-    values.sort((a, b) => a - b);
-    return values[values.length >> 1];
-  };
 
   const sampleEdge = (vertical: boolean, reverse: boolean): ([number, number, number] | null)[] => {
     const length = vertical ? height : width;

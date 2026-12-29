@@ -1,6 +1,7 @@
 import type { CleanOptions } from "../clean/types.js";
 import { correctImageFile } from "../correction/client.js";
 import type {
+  CorrectionDiagnostics,
   ImageCorrectionOptions,
   ImageCorrectionResult,
   ImageCorrectionTools,
@@ -23,10 +24,12 @@ export interface ImagePipelineOptions {
         tools?: ImageCorrectionTools;
         segmentation?: boolean | import("../correction/types.js").DocumentSegmentationOptions;
       };
-  /** Background lighting normalization & stain removal step. */
-  clean?: CleanOptions | false;
-  /** Clarity / sharpen / CLAHE contrast enhancement step. */
-  enhance?: EnhanceOptions | false;
+  /** Background lighting normalization & stain removal; `true` estimates all parameters. */
+  clean?: CleanOptions | boolean;
+  /** Clarity / sharpen / CLAHE contrast enhancement; `true` estimates all parameters. */
+  enhance?: EnhanceOptions | boolean;
+  /** Stage-by-stage diagnostics, see `ImageCorrectionOptions.diagnostics`. */
+  diagnostics?: CorrectionDiagnostics;
 }
 
 /**
@@ -49,6 +52,7 @@ export function processImageFile(
     segmentation: correctionDisabled ? false : corr?.segmentation,
     clean: options.clean || false,
     enhance: options.enhance || false,
+    diagnostics: options.diagnostics,
   };
   return correctImageFile(file, corrOpts);
 }

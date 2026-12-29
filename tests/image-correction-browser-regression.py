@@ -159,6 +159,7 @@ def contracts(browser, origin):
             assert (
                 m["processingMode"] == "low-memory"
                 and "injected" in m["fallbackReason"]
+                and m["orientationAvailable"]
             ), m
         elif case == "model":
             assert blocked and not m["orientationAvailable"] and m["fallbackReason"], (
@@ -166,7 +167,7 @@ def contracts(browser, origin):
                 m,
             )
         else:
-            assert m["processingMode"] == "compatibility"
+            assert m["processingMode"] == "compatibility" and m["orientationAvailable"], m
         assert not errors, errors
         page.close()
 

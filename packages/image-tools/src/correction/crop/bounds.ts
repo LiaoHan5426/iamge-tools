@@ -57,15 +57,66 @@ export function cropBounds(out: ImageSource, padding: number): CropResult | fals
     return clipped[2] - clipped[0] >= 8 && clipped[3] - clipped[1] >= 8 ? clipped : box;
   };
 
+  const trimDarkEdge = (box: RectBox): RectBox => {
+    const [bl, bt, br, bb] = box;
+    const bw = br - bl;
+    const bh = bb - bt;
+    if (bw < 32 || bh < 32) return box;
+    const maxStep = Math.min(48, Math.round(Math.min(bw, bh) * 0.08));
+
+    const rowQuantile = (y: number, q: number): number => {
+      const vals: number[] = [];
+      const step = Math.max(1, Math.floor(bw / 64));
+      for (let x = bl; x < br; x += step) vals.push(g[y * w + x]);
+      vals.sort((a, b) => a - b);
+      return vals[Math.min(vals.length - 1, Math.floor(vals.length * q))];
+    };
+    const colQuantile = (x: number, q: number): number => {
+      const vals: number[] = [];
+      const step = Math.max(1, Math.floor(bh / 64));
+      for (let y = bt; y < bb; y += step) vals.push(g[y * w + x]);
+      vals.sort((a, b) => a - b);
+      return vals[Math.min(vals.length - 1, Math.floor(vals.length * q))];
+    };
+
+    let nl = bl;
+    let nt = bt;
+    let nr = br;
+    let nb = bb;
+
+    if (rowQuantile(nt, 0.5) < 110) {
+      let y = nt;
+      while (y < nt + maxStep && y < nb - 8 && rowQuantile(y, 0.04) < 145) y += 1;
+      if (y > nt && y < nt + maxStep && rowQuantile(Math.min(nb - 1, y + 3), 0.5) >= 150) nt = y + 2;
+    }
+    if (rowQuantile(nb - 1, 0.5) < 110) {
+      let y = nb - 1;
+      while (y > nb - 1 - maxStep && y > nt + 8 && rowQuantile(y, 0.04) < 145) y -= 1;
+      if (y < nb - 1 && y > nb - 1 - maxStep && rowQuantile(Math.max(nt, y - 3), 0.5) >= 150) nb = y - 1;
+    }
+    if (colQuantile(nl, 0.5) < 110) {
+      let x = nl;
+      while (x < nl + maxStep && x < nr - 8 && colQuantile(x, 0.04) < 145) x += 1;
+      if (x > nl && x < nl + maxStep && colQuantile(Math.min(nr - 1, x + 3), 0.5) >= 150) nl = x + 2;
+    }
+    if (colQuantile(nr - 1, 0.5) < 110) {
+      let x = nr - 1;
+      while (x > nr - 1 - maxStep && x > nl + 8 && colQuantile(x, 0.04) < 145) x -= 1;
+      if (x < nr - 1 && x > nr - 1 - maxStep && colQuantile(Math.max(nl, x - 3), 0.5) >= 150) nr = x - 1;
+    }
+
+    return nr - nl >= 8 && nb - nt >= 8 ? [nl, nt, nr, nb] : box;
+  };
+
   const combineRim = (box: RectBox): RectBox => {
     const clipped = intersectScanner(box);
-    if (!rim) return clipped;
-    return [
+    if (!rim) return trimDarkEdge(clipped);
+    return trimDarkEdge([
       Math.max(clipped[0], rim[0]),
       Math.max(clipped[1], rim[1]),
       Math.min(clipped[2], rim[2]),
       Math.min(clipped[3], rim[3]),
-    ];
+    ]);
   };
 
   const rimFallback = (): CropResult | false => {

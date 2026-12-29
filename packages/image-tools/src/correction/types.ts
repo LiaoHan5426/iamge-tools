@@ -4,8 +4,8 @@ import type {
   ProcessingMode,
   StageTimings,
 } from "../core/types.js";
-import type { CleanOptions } from "../clean/types.js";
-import type { EnhanceOptions } from "../enhance/types.js";
+import type { CleanOptions, ResolvedCleanParams } from "../clean/types.js";
+import type { EnhanceOptions, ResolvedEnhanceParams } from "../enhance/types.js";
 
 export type ImageCorrectionMode = ImageProcessingMode;
 export type { ProcessingMode, StageTimings };
@@ -47,7 +47,7 @@ export interface DocumentSegmentationOptions {
 }
 
 export interface ImageCorrectionTools {
-  /** Maximum long edge in pixels, or zero to preserve resolution. */
+  /** Short-edge cap of 1080, 720 or 480 (long edge at most 16:9 of it); other values keep resolution. */
   limit?: number;
   padding?: number;
   turn?: number;
@@ -66,21 +66,67 @@ export interface OrientationPrediction {
   probabilities?: number[];
   viewOrientations?: number[];
   local?: boolean;
+  /** Number of agreeing text tiles when the direction came from the tile vote. */
+  tiles?: number;
   earlyExit?: boolean;
 }
 
+export type DiagnosticLevel = "basic" | "verbose";
+
+export interface CorrectionDiagnosticEvent {
+  /** Route that emitted the event; `"client"` for routing decisions on the calling thread. */
+  source: ProcessingMode | "client";
+  stage: string;
+  details?: unknown;
+  /** Milliseconds since this file's correction started on the calling thread. */
+  elapsedMs: number;
+  /**
+   * Thumbnail of the page right after this core pipeline step, when `snapshots` is on.
+   * The `几何方案` snapshot outlines the chosen quad on the not-yet-warped page.
+   */
+  snapshot?: ImageData;
+}
+
+export type CorrectionDiagnosticHandler = (event: CorrectionDiagnosticEvent) => void;
+
+export interface CorrectionDiagnosticOptions {
+  /** `"basic"` (default) reports stage decisions; `"verbose"` adds every document scan candidate. */
+  level?: DiagnosticLevel;
+  /** Receives each event; defaults to `console.debug`. */
+  onEvent?: CorrectionDiagnosticHandler;
+  /**
+   * Attach a thumbnail to each core pipeline step event; `true` uses a 480 px long side,
+   * a number sets it (64..2048). Costs one downscale and pixel copy per step.
+   */
+  snapshots?: boolean | number;
+}
+
+/** `true` logs to the console, a function receives events, omitted or `false` disables reporting. */
+export type CorrectionDiagnostics =
+  | boolean
+  | CorrectionDiagnosticHandler
+  | CorrectionDiagnosticOptions;
+
 export interface ImageCorrectionOptions {
   mode?: ImageCorrectionMode;
+  /** Stage-by-stage diagnostics for troubleshooting; off by default. */
+  diagnostics?: CorrectionDiagnostics;
   orientation?: boolean;
   /** "fast" uses adaptive early-exit when single-view confidence is high; "accurate" always runs 4 views. */
   orientationStrategy?: OrientationStrategy;
   deskew?: boolean;
   crop?: boolean;
   tools?: ImageCorrectionTools;
-  /** Optional post-correction clarity enhancement in the same pipeline (zero re-encoding). */
-  enhance?: EnhanceOptions | false;
-  /** Optional post-correction stain/background cleanup in the same pipeline (zero re-encoding). */
-  clean?: CleanOptions | false;
+  /**
+   * Post-correction clarity enhancement on the cropped page (zero re-encoding).
+   * `true` estimates every parameter from the image; an object overrides individual ones.
+   */
+  enhance?: EnhanceOptions | boolean;
+  /**
+   * Post-correction stain/background cleanup on the cropped page, before enhancement.
+   * `true` estimates every parameter from the image; an object overrides individual ones.
+   */
+  clean?: CleanOptions | boolean;
   /** Optional ONNX document segmentation (`true` uses built-in DocAligner LCNet100, or pass custom options). */
   segmentation?: boolean | DocumentSegmentationOptions;
   /** Custom orientation provider for the classic Canvas entry. */
@@ -123,6 +169,11 @@ export interface ImageCorrectionMetadata {
   legacyDeskew?: number;
   enhanceApplied?: boolean;
   cleanApplied?: boolean;
+  /** Parameters used for enhancement, which of them were estimated, and the measurements behind them. */
+  enhanceParams?: ResolvedEnhanceParams;
+  /** Parameters used for cleanup, which of them were estimated, and the measurements behind them. */
+  cleanParams?: ResolvedCleanParams;
+  stainsCleaned?: number;
   segmentationApplied?: boolean;
   segmentationConfidence?: number;
   segmentationQuad?: Point2D[] | null;
@@ -218,9 +269,13 @@ export interface WorkerPayload {
   deskew?: boolean;
   crop?: boolean;
   tools?: ImageCorrectionTools;
-  enhance?: EnhanceOptions | false;
-  clean?: CleanOptions | false;
+  enhance?: EnhanceOptions | boolean;
+  clean?: CleanOptions | boolean;
   segmentation?: boolean | DocumentSegmentationOptions;
+  /** Workers only post diagnostic messages when a level is set. */
+  diagnostics?: DiagnosticLevel;
+  /** Long side of step snapshots; 0 or omitted disables them. */
+  diagnosticSnapshots?: number;
 }
 
 export interface WorkerRequest {
@@ -229,7 +284,7 @@ export interface WorkerRequest {
 }
 
 export type WorkerResponse = { requestId: number } & (
-  | { diagnostic: true; stage: string; details?: unknown }
+  | { diagnostic: true; stage: string; details?: unknown; snapshot?: ImageData }
   | { diagnostic?: false; ok: true; result: ImageCorrectionResult }
   | { diagnostic?: false; ok: false; error: string; fatal: boolean }
 );

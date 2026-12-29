@@ -1,6 +1,7 @@
 import { getCompatCapability } from "../core/capability.js";
 import { decodeHtmlImage } from "../core/decode.js";
 import { nowMs } from "../core/types.js";
+import { createDiagnosticReporter, type DiagnosticReporter } from "./diagnostics.js";
 import { directionAccepted } from "./orientation/refine.js";
 import { processDocumentSurface } from "./processor.js";
 import type {
@@ -21,12 +22,15 @@ export function compatImageCorrectionCapability(): ImageCorrectionCapability {
 export async function correctImageFileCompat(
   file: Blob,
   options: ImageCorrectionOptions = {},
+  reporter: DiagnosticReporter | null = createDiagnosticReporter(options.diagnostics),
 ): Promise<ImageCorrectionResult> {
   if (!file || !file.size) throw new Error("请选择非空图片文件");
+  const report = reporter ? reporter.source("compatibility") : null;
   const started = nowMs();
   const decodeStart = nowMs();
   const image = await decodeHtmlImage(file);
   const decodeMs = Math.round(nowMs() - decodeStart);
+  if (report) report("图片解码完成", { width: image.naturalWidth, height: image.naturalHeight });
 
   let prediction: OrientationPrediction | null = null;
   let orientationMs = 0;
@@ -34,13 +38,23 @@ export async function correctImageFileCompat(
     const oriStart = nowMs();
     try {
       prediction = await options.predictOrientation(image);
-    } catch {
+    } catch (error) {
       prediction = null;
+      if (report) {
+        report("方向识别失败", { reason: error instanceof Error ? error.message : String(error) });
+      }
     }
     orientationMs = Math.round(nowMs() - oriStart);
   }
 
   const accepted = directionAccepted(prediction);
+  if (report) {
+    report("纠偏决策", {
+      prediction,
+      orientationAvailable: Boolean(prediction),
+      orientationAccepted: accepted,
+    });
+  }
   const tools = options.tools || {};
   const requested = Number(tools.limit) || 0;
   const limits = [requested];
@@ -66,6 +80,7 @@ export async function correctImageFileCompat(
           keepCropSource: tools.keepCropSource,
         },
         rotation: accepted && prediction ? prediction.orientation : 0,
+        diagnostics: reporter ? reporter.sink("compatibility") : undefined,
       });
       result.metadata = {
         ...result.metadata,
@@ -90,6 +105,13 @@ export async function correctImageFileCompat(
       return result;
     } catch (error) {
       lastError = error;
+      if (report) {
+        report("处理失败，降低输出上限重试", {
+          limit: limits[index] || null,
+          next: index + 1 < limits.length ? limits[index + 1] : null,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError || "图片处理失败"));

@@ -42,6 +42,27 @@ export interface ExternalPaperQuad {
   fromNeuralSegmentation?: boolean;
 }
 
+/** Whether a point in unit-square coordinates lies inside [0, 1]² expanded by `eps`. */
+function inside(p: Point2D | null, eps: number): p is Point2D {
+  return Boolean(p && p[0] >= -eps && p[1] >= -eps && p[0] <= 1 + eps && p[1] <= 1 + eps);
+}
+
+/** Mean absolute deviation from the median. */
+function dispersion(values: number[]): number {
+  if (values.length < 2) return 0;
+  const sorted = [...values];
+  sorted.sort((a, b) => a - b);
+  const med = sorted[sorted.length >> 1];
+  let sum = 0;
+  for (let j = 0; j < sorted.length; j += 1) sum += Math.abs(sorted[j] - med);
+  return sum / sorted.length;
+}
+
+/** Lower is better: weighted line misalignment of a candidate quad. */
+function merit(q: CandidateQuality): number {
+  return q.residual + q.parallel * 0.35 + q.baseline * 0.15;
+}
+
 /**
  * Detect document paper boundaries and structural perspective lines.
  * Runs synchronously inside Web Workers (avoiding 4ms setTimeout timer clamping)
@@ -389,18 +410,31 @@ export function scanDocument(
         if (tail > w * h * 0.085) components.push({ p: corners, n: tail });
       }
 
-      components
-        .sort((a, b) => b.n - a.n)
-        .slice(0, 7)
-        .forEach((c) => {
-          const areaVal = quadArea(c.p);
-          if (c.n / Math.max(1, areaVal) > 0.52 && areaVal < w * h * 0.97) {
-            pushCandidate(c.p, "亮区轮廓", true);
-          }
-        });
+      components.sort((a, b) => b.n - a.n);
+      components.slice(0, 7).forEach((c) => {
+        const areaVal = quadArea(c.p);
+        if (c.n / Math.max(1, areaVal) > 0.52 && areaVal < w * h * 0.97) {
+          pushCandidate(c.p, "亮区轮廓", true);
+        }
+      });
 
       if (!inWorker) await yieldMainThread();
     }
+  }
+
+  function pushEdgeCombination(
+    top: { m: number; b0: number },
+    bottom: { m: number; b0: number },
+    left: { m: number; b0: number },
+    right: { m: number; b0: number },
+    inferred: boolean,
+  ): void {
+    if (bottom.b0 - top.b0 < h * 0.24 || right.b0 - left.b0 < w * 0.24) return;
+    pushCandidate(
+      [meet(top, left), meet(top, right), meet(bottom, right), meet(bottom, left)],
+      inferred ? "三边与安全外沿" : "内部纸边组合",
+      true,
+    );
   }
 
   function runInternalEdges(): void {
@@ -412,21 +446,6 @@ export function scanDocument(
     const L = sides(true, 0);
     const R = sides(true, 1);
 
-    const make = (
-      top: { m: number; b0: number },
-      bottom: { m: number; b0: number },
-      left: { m: number; b0: number },
-      right: { m: number; b0: number },
-      inferred: boolean,
-    ) => {
-      if (bottom.b0 - top.b0 < h * 0.24 || right.b0 - left.b0 < w * 0.24) return;
-      pushCandidate(
-        [meet(top, left), meet(top, right), meet(bottom, right), meet(bottom, left)],
-        inferred ? "三边与安全外沿" : "内部纸边组合",
-        true,
-      );
-    };
-
     for (let t = 0; t <= T.length; t += 1) {
       for (let b = 0; b <= B.length; b += 1) {
         for (let l = 0; l <= L.length; l += 1) {
@@ -437,7 +456,7 @@ export function scanDocument(
               (l === L.length ? 1 : 0) +
               (r === R.length ? 1 : 0);
             if (missing > 1) continue;
-            make(
+            pushEdgeCombination(
               T[t] || { m: 0, b0: 0 },
               B[b] || { m: 0, b0: h - 1 },
               L[l] || { m: 0, b0: 0 },
@@ -545,11 +564,11 @@ export function scanDocument(
     if (best.s < Math.max(90, median * 1.35)) return;
 
     const tracks: ScannerLine[] = [];
-    for (let k = 1; k < bins - 1; k += 1) {
+    for (let bin = 1; bin < bins - 1; bin += 1) {
       if (
-        best.votes[k] >= 6 &&
-        best.votes[k] >= best.votes[k - 1] &&
-        best.votes[k] > best.votes[k + 1]
+        best.votes[bin] >= 6 &&
+        best.votes[bin] >= best.votes[bin - 1] &&
+        best.votes[bin] > best.votes[bin + 1]
       ) {
         let xs = 0;
         let ys = 0;
@@ -558,7 +577,7 @@ export function scanDocument(
         let n = 0;
         let left = w;
         let right = 0;
-        const b0 = (k - off) * 2;
+        const b0 = (bin - off) * 2;
         for (let i = 0; i < glyphs.length; i += 1) {
           const p = glyphs[i];
           const x = p[0] - w / 2;
@@ -697,9 +716,10 @@ export function scanDocument(
       fitFamily(hs.filter((l) => (l.density ?? 0) >= 0.7)) || fitFamily(hs.filter((l) => l.text));
     const vf = fitFamily(vs.filter((l) => (l.density ?? 0) >= 0.7));
     const reliable = structure.filter((l) => l.text || (l.density ?? 0) >= 0.63);
-    const angles = (reliable.length >= 3 ? reliable : structure)
-      .map((l) => Math.atan(l.m) * (l.vertical ? -1 : 1))
-      .sort((a, b) => a - b);
+    const angles = (reliable.length >= 3 ? reliable : structure).map(
+      (l) => Math.atan(l.m) * (l.vertical ? -1 : 1),
+    );
+    angles.sort((a, b) => a - b);
     const theta = angles[Math.floor(angles.length / 2)] || 0;
     const cx = (w - 1) / 2;
     const cy = (h - 1) / 2;
@@ -752,9 +772,8 @@ export function scanDocument(
             : geometricEdge;
       }
     }
-    const papers = candidates
-      .filter((c) => (c.edge ?? 0) > 0)
-      .sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0));
+    const papers = candidates.filter((c) => (c.edge ?? 0) > 0);
+    papers.sort((a, b) => (b.edge ?? 0) - (a.edge ?? 0));
 
     const neuralPapers = papers.filter((c) => c.neural);
     const classicalPapers = papers.filter((c) => !c.neural).slice(0, 30);
@@ -763,18 +782,6 @@ export function scanDocument(
       neuralPapers,
       classicalPapers,
     );
-
-    const inside = (p: Point2D | null, eps: number): p is Point2D =>
-      Boolean(p && p[0] >= -eps && p[1] >= -eps && p[0] <= 1 + eps && p[1] <= 1 + eps);
-
-    const dispersion = (values: number[]): number => {
-      if (values.length < 2) return 0;
-      const sorted = [...values].sort((a, b) => a - b);
-      const med = sorted[sorted.length >> 1];
-      let sum = 0;
-      for (let j = 0; j < sorted.length; j += 1) sum += Math.abs(sorted[j] - med);
-      return sum / sorted.length;
-    };
 
     const quality = (c: DocumentCandidate): CandidateQuality => {
       const m = projectiveMatrix(c.p);
@@ -856,9 +863,6 @@ export function scanDocument(
         stretch,
       };
     };
-
-    const merit = (q: CandidateQuality): number =>
-      q.residual + q.parallel * 0.35 + q.baseline * 0.15;
 
     let base = ranked[0];
     let best = ranked[0];

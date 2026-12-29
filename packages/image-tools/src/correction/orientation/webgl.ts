@@ -2,10 +2,11 @@ import * as ort from "onnxruntime-web/webgl";
 import { assetUrl } from "../../core/ort.js";
 import { getImageDimensions } from "../../core/surface.js";
 import type { ImageSource } from "../../core/types.js";
+import type { DiagnosticReport } from "../diagnostics.js";
 import { aggregateOrientation } from "../geometry/math.js";
 import type { OrientationPrediction, OrientationStrategy } from "../types.js";
 import { buildRotatedView, MEAN, MODEL_INPUT_SIZE, MODEL_RESIZE_SHORT, STD } from "./predict.js";
-import { refineDirection } from "./refine.js";
+import { resolveDirection } from "./refine.js";
 
 const EARLY_EXIT_CONFIDENCE = 0.92;
 const EARLY_EXIT_MARGIN = 0.65;
@@ -80,6 +81,7 @@ function preprocessOrientation(bitmap: ImageSource): Float32Array {
 export async function predictImageOrientationWebgl(
   file: Blob | ImageSource,
   strategy: OrientationStrategy = "fast",
+  report?: DiagnosticReport,
 ): Promise<OrientationPrediction> {
   const decoded =
     file instanceof Blob && typeof createImageBitmap === "function"
@@ -115,7 +117,7 @@ export async function predictImageOrientationWebgl(
   };
 
   try {
-    return await refineDirection(bitmap, predict);
+    return await resolveDirection(bitmap, predict, undefined, report);
   } finally {
     if (decoded) decoded.close();
   }

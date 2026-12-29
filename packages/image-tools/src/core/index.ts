@@ -7,6 +7,13 @@ export {
   type CapabilityScope,
 } from "./capability.js";
 export { decodeHtmlImage, decodeImageBitmapRaw } from "./decode.js";
+export {
+  measureDocumentImage,
+  measureDocumentPixels,
+  resolveAutoParams,
+  type DocumentImageStats,
+  type ResolvedParams,
+} from "./image-stats.js";
 export { initializeOpenCvModule, type OpenCvModule, type OpenCvModuleInput } from "./opencv.js";
 export {
   assetUrl,

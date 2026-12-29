@@ -122,9 +122,8 @@ export function quadDimensions(points: readonly Point2D[]): [number, number] {
 
 export function weightedMedian(values: readonly number[], weights: readonly number[]): number {
   if (!values.length || values.length !== weights.length) return 0;
-  const pairs = values
-    .map((value, index) => ({ value, weight: weights[index] }))
-    .sort((left, right) => left.value - right.value);
+  const pairs = values.map((value, index) => ({ value, weight: weights[index] }));
+  pairs.sort((left, right) => left.value - right.value);
   const cutoff = weights.reduce((sum, value) => sum + value, 0) / 2;
   let cumulative = 0;
   for (const pair of pairs) {
@@ -302,7 +301,8 @@ export function aggregateOrientation(
   const orientation = labels[winningIndex];
   const viewOrientations = viewProbabilities.map((row) => labels[row.indexOf(Math.max(...row))]);
   const aligned = viewOrientations.map((winner, turn) => (winner - turn * 90 + 360) % 360);
-  const ordered = [...probabilities].sort((left, right) => left - right);
+  const ordered = [...probabilities];
+  ordered.sort((left, right) => left - right);
   return {
     orientation,
     confidence: probabilities[winningIndex],

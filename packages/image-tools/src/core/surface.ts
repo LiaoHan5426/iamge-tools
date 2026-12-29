@@ -111,9 +111,9 @@ export function readBlobAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
   }
   return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error || new Error("文件读取失败"));
-    reader.onabort = () => reject(reader.error || new Error("文件读取中断"));
+    reader.addEventListener("load", () => resolve(reader.result as ArrayBuffer));
+    reader.addEventListener("error", () => reject(reader.error || new Error("文件读取失败")));
+    reader.addEventListener("abort", () => reject(reader.error || new Error("文件读取中断")));
     reader.readAsArrayBuffer(file);
   });
 }

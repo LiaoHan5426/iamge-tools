@@ -70,7 +70,13 @@ export default defineConfig(
           },
           output: {
             entryFileNames: "[name].js",
-            chunkFileNames: "chunks/[name]-[hash].js",
+            // The WebGL orientation chunk resolves `models/` from its own URL, so it must sit beside it.
+            chunkFileNames: (chunk) =>
+              chunk.moduleIds.some((id) =>
+                id.replaceAll("\\", "/").endsWith("/orientation/webgl.ts"),
+              )
+                ? "[name]-[hash].js"
+                : "chunks/[name]-[hash].js",
             assetFileNames: "[name][extname]",
           },
         },

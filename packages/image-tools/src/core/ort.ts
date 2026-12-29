@@ -13,6 +13,13 @@ export interface ConfigureOrtOptions {
   maxThreads?: number;
 }
 
+/**
+ * `logSeverityLevel` for WASM sessions. The Paddle-exported orientation model carries unused
+ * initializers, and ORT's default warning level reports them via `console.error` on every load.
+ * Real failures still reject `InferenceSession.create`.
+ */
+export const ORT_LOG_SEVERITY_ERROR = 3;
+
 /** Resolve a file copied next to the built module without letting Vite rewrite the URL. */
 export function assetUrl(moduleUrl: string, relativePath: string): string {
   return new URL(relativePath, new URL("./", moduleUrl)).href;

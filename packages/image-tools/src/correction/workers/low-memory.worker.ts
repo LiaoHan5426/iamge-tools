@@ -11,7 +11,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../types.js";
-import type { WorkerReport } from "./standard.worker.js";
+import type { DiagnosticReport } from "../diagnostics.js";
 
 interface LowMemoryWorkerScope {
   onmessage: (event: MessageEvent<WorkerRequest>) => void;
@@ -84,7 +84,7 @@ async function transformBitmapToBlob(
 
 async function correctImage(
   payload: WorkerPayload,
-  report: WorkerReport,
+  report: DiagnosticReport,
 ): Promise<ImageCorrectionResult> {
   const started = nowMs();
   if (payload.action === "warmup") {
@@ -124,6 +124,14 @@ async function correctImage(
     const orientationApplied = orientationAccepted && prediction.orientation !== 0;
     const deskewApplied = shouldCorrectSkew(analysis);
     const corrected = orientationApplied || deskewApplied;
+    report("纠偏决策", {
+      analysis,
+      prediction: payload.orientationPrediction || null,
+      orientationAccepted,
+      orientationApplied,
+      deskewApplied,
+      resized,
+    });
 
     const metadata: ImageCorrectionMetadata = {
       orientation: prediction.orientation,
@@ -150,6 +158,13 @@ async function correctImage(
         tools: payload.tools,
         enhance: payload.enhance,
         clean: payload.clean,
+        diagnostics: payload.diagnostics
+          ? {
+              report,
+              verbose: payload.diagnostics === "verbose",
+              snapshotSize: payload.diagnosticSnapshots || 0,
+            }
+          : undefined,
         rotation: orientationApplied ? prediction.orientation : 0,
         fallbackDeskew: deskewApplied ? analysis.angle : 0,
       });
@@ -207,9 +222,18 @@ async function correctImage(
 
 worker.onmessage = async ({ data }) => {
   try {
-    const result = await correctImage(data.payload, (stage, details) => {
-      worker.postMessage({ requestId: data.requestId, diagnostic: true, stage, details });
-    });
+    const report: DiagnosticReport = data.payload.diagnostics
+      ? (stage, details, snapshot) => {
+          worker.postMessage({
+            requestId: data.requestId,
+            diagnostic: true,
+            stage,
+            details,
+            snapshot,
+          });
+        }
+      : () => undefined;
+    const result = await correctImage(data.payload, report);
     worker.postMessage({ requestId: data.requestId, ok: true, result });
   } catch (error) {
     const err = error as Error;
