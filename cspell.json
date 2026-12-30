@@ -25,6 +25,7 @@
     "oxfmt",
     "oxlint",
     "protobufjs",
+    "pycache",
     "recrop",
     "reencode",
     "RETR",
@@ -37,6 +38,7 @@
     "vben",
     "vite",
     "vitejs",
+    "vitest",
     "webgl"
   ],
   "ignorePaths": [

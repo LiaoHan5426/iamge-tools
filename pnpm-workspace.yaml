@@ -5,7 +5,7 @@ packages:
   - playground
 
 overrides:
-  "vite@*": "catalog:"
+  "vite@*": 'catalog:'
 
 # pnpm 10+ blocks any dependency shipping an install/build script until explicitly reviewed here.
 allowBuilds:
@@ -29,8 +29,8 @@ minimumReleaseAgeExclude:
   - "@techstark/opencv-js@5.0.0-release.1"
 
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
-  vite-plus: 1.11.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
   typescript: ~6.0.3
   "@types/node": ^26.0.0
   vue: ^3.5.0
